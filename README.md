@@ -48,4 +48,4 @@ cmake --build build-local --config Release --target dexmeguviz
 
 ## 许可
 
-项目采用 [Apache-2.0](LICENSE)。第三方组件及来源说明见 [NOTICE](NOTICE) 和 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)。
+项目采用 [AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict)](LICENSE)（`LicenseRef-AGPLNC-3.0-Strict`）。第三方组件及来源说明见 [NOTICE](NOTICE) 和 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)。

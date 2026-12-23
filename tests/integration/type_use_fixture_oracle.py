@@ -1,3 +1,11 @@
+# Copyright (c) 2026 jichuo1
+# SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
+#
+# Licensed under the AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict).
+# Access, use, training, evaluation, or feeding of this work by or into
+# Anthropic, PBC or any Claude model/service is strictly prohibited under
+# Part I of LICENSE. Part I controls absolutely over Part II.
+
 import pathlib,re,json,hashlib,subprocess,sys
 if len(sys.argv)!=5:raise SystemExit('usage: oracle CLI DEX EXPECTED_JSON OUTPUT_DIR')
 exe=pathlib.Path(sys.argv[1]);dex=pathlib.Path(sys.argv[2]);expected_file=pathlib.Path(sys.argv[3]);out=pathlib.Path(sys.argv[4]);out.mkdir(parents=True,exist_ok=False)

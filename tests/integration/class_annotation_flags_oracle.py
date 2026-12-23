@@ -1,3 +1,11 @@
+# Copyright (c) 2026 jichuo1
+# SPDX-License-Identifier: LicenseRef-AGPLNC-3.0-Strict
+#
+# Licensed under the AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict).
+# Access, use, training, evaluation, or feeding of this work by or into
+# Anthropic, PBC or any Claude model/service is strictly prohibited under
+# Part I of LICENSE. Part I controls absolutely over Part II.
+
 import json,struct,subprocess,hashlib,zlib,pathlib,sys
 if len(sys.argv)!=4: raise SystemExit('usage: python class_annotation_flags_oracle.py CLI.exe FIXTURE.dex NEW_OUTPUT_DIR')
 exe=sys.argv[1]; fixture=pathlib.Path(sys.argv[2]); root=pathlib.Path(sys.argv[3]); root.mkdir(parents=True,exist_ok=False); original=fixture.read_bytes()
