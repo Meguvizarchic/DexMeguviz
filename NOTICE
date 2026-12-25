@@ -22,3 +22,5 @@ Scope
 =====
 Local evidence, BIL integration sources, the original engineering pack and binary
 fixtures are not distributed in this public copy. See SANITIZATION.md.
+
+Dual-license option (2026-12-25): This project is alternatively available under the Apache 2.0-NC License (SPDX: LicenseRef-Apache-2.0-NC, see LICENSE-APACHENC). Combined SPDX: LicenseRef-AGPLNC-3.0-Strict OR LicenseRef-Apache-2.0-NC. Third-party upstream notices remain unchanged.
