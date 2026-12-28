@@ -96,6 +96,7 @@ std::unordered_map<jlong, std::shared_ptr<JobOwner>> jobs;
 uint64_t next_job_token = 1;
 // Independent, explicitly closed sessions keep compiled plans on the same
 // engine while callers release each source snapshot before opening the next.
+constexpr jsize max_method_stream_queries=128;
 struct MethodStreamOwner {
     std::unique_ptr<dmg_engine,EngineDeleter> engine;
     std::vector<std::unique_ptr<dmg_query,QueryDeleter>> queries;
@@ -326,7 +327,7 @@ Java_io_github_jichuo1_dexmeguviz_NativeEngine_nativeCreateMethodStream(JNIEnv* 
         if(!rules){java_exception(env,"java/lang/NullPointerException","queries are required");return 0;}
         if(source_limit<=0||source_limit>std::numeric_limits<jsize>::max()||owned_limit<=0){java_exception(env,"java/lang/IllegalArgumentException","invalid source or owned memory limit");return 0;}
         const auto count=env->GetArrayLength(rules);if(env->ExceptionCheck())return 0;
-        if(count<1||count>64){java_exception(env,"java/lang/IllegalArgumentException","expected 1 to 64 queries");return 0;}
+        if(count<1||count>max_method_stream_queries){java_exception(env,"java/lang/IllegalArgumentException","expected 1 to 128 queries");return 0;}
         MethodStreamPermit permit;if(!permit.acquire()){native_failure(env,DMG_BUDGET_EXCEEDED);return 0;}
         const auto stream=std::make_shared<MethodStreamOwner>();stream->source_limit=static_cast<uint64_t>(source_limit);
         const dmg_engine_options options{sizeof(dmg_engine_options),DMG_ABI_VERSION,static_cast<uint64_t>(owned_limit),0,static_cast<uint64_t>(source_limit),4,0};
@@ -357,7 +358,7 @@ Java_io_github_jichuo1_dexmeguviz_NativeEngine_nativeOpenMethodStreamDex(JNIEnv*
 }
 extern "C" JNIEXPORT void JNICALL
 Java_io_github_jichuo1_dexmeguviz_NativeEngine_nativeCloseMethodStream(JNIEnv* env,jclass,jlong token) noexcept {
-    try {std::lock_guard lock(registry_mutex);method_streams.erase(token);}catch(...){native_failure(env,DMG_INTERNAL_ERROR);}
+    try {std::shared_ptr<MethodStreamOwner> owner;{std::lock_guard lock(registry_mutex);const auto it=method_streams.find(token);if(it==method_streams.end())return;owner=std::move(it->second);method_streams.erase(it);}}catch(...){native_failure(env,DMG_INTERNAL_ERROR);}
 }
 
 static jlong open_sources(JNIEnv* env,jobjectArray inputs,jobjectArray slots,jintArray formats,jbooleanArray allow_no_dex) noexcept {

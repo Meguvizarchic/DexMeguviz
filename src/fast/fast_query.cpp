@@ -155,6 +155,31 @@ dmg_status dmg_fast_scan_v1(const dmg_fast_plans_v1* plans,const uint8_t* dex,ui
         fast::MultiResult raw;if(!specs.empty())raw=reader.scan_multi(specs,limits->max_total_rows,limits->max_total_calls,limits->max_code_units,limits->max_instructions);if(raw.rules.size()!=specs.size())return DMG_INTERNAL_ERROR;
         auto result=std::make_unique<dmg_fast_results_v1>();result->rules.reserve(plans->plans.size());uint64_t rows=0,calls=0,text=0;size_t method_rule=0;
         const auto account=[&](const std::u16string& s){if(s.size()>limits->max_output_utf16_units-text)throw Rejected{DMG_BUDGET_EXCEEDED,"fast result text limit"};text+=s.size();};
+        // Materialisation memo: the same type/string/prototype id is frequently
+        // requested by several rows and by both the row and its call targets, and
+        // each request previously re-decoded MUTF-8. Values are immutable per DEX
+        // and are copied out, so the budget accounting below is unchanged: every
+        // consumer still calls account() on the text it receives.
+        struct MemoSlot { std::u16string text; bool present=false; };
+        std::vector<MemoSlot> type_memo(reader.types.size),string_memo(reader.strings.size),proto_memo(reader.protos.size);
+        const auto memo_type=[&](uint32_t id)->const std::u16string&{
+            if(id>=type_memo.size())fast::Reader::fail("type index");auto& slot=type_memo[id];if(!slot.present){slot.text=reader.type_name(id);slot.present=true;}return slot.text;};
+        const auto memo_string=[&](uint32_t id)->const std::u16string&{
+            if(id>=string_memo.size())fast::Reader::fail("string index");auto& slot=string_memo[id];if(!slot.present){slot.text=reader.string(id);slot.present=true;}return slot.text;};
+        const auto memo_proto=[&](uint32_t id,size_t budget)->const std::u16string&{
+            if(id>=proto_memo.size())fast::Reader::fail("prototype index");auto& slot=proto_memo[id];
+            // Build once, then re-check the caller's budget against the cached value.
+            // The cache is built under the largest budget this call can pass, which is
+            // max_output_utf16_units, so the same over-budget text still throws.
+            if(!slot.present){slot.text=reader.prototype_text(id,static_cast<size_t>(limits->max_output_utf16_units));slot.present=true;}
+            // Same rejection rule as Reader::prototype_text: an unusable budget
+            // (below two units) or a value that does not fit it still fails.
+            if(budget<2||slot.text.size()>budget)throw Rejected{DMG_BUDGET_EXCEEDED,"prototype output limit"};
+            return slot.text;};
+        const auto emit_description=[&](uint32_t ref,size_t budget,std::u16string& owner,std::u16string& name,std::u16string& prototype){
+            if(ref>=reader.methods.size)fast::Reader::fail("method index");
+            const auto at=uint64_t(reader.methods.offset)+uint64_t(ref)*8;
+            owner=memo_type(reader.u16(at));name=memo_string(reader.u32(at+4));prototype=memo_proto(reader.u16(at+2),budget);};
         for(size_t i=0;i<plans->plans.size();++i){*failure=static_cast<uint32_t>(i);const auto& compiled=plans->plans[i];OwnedRule out_rule;out_rule.query_id=compiled.query_id;
             if(compiled.class_rule){out_rule.relation=1;
                 for(uint32_t ci=0;ci<reader.classes.size;++ci){++out_rule.class_defs;const auto at=uint64_t(reader.classes.offset)+uint64_t(ci)*32;const auto type=reader.u32(at);auto descriptor=reader.type_name(type);
@@ -168,11 +193,12 @@ dmg_status dmg_fast_scan_v1(const dmg_fast_plans_v1* plans,const uint8_t* dex,ui
             auto& from=raw.rules[method_rule++];
             if(from.error){out_rule.status=exception_status(from.error,nullptr);result->rules.push_back(std::move(out_rule));continue;}
             if(from.unknown_rows>UINT32_MAX)throw Rejected{DMG_BUDGET_EXCEEDED,"fast unknown row count"};out_rule.unknown=static_cast<uint32_t>(from.unknown_rows);out_rule.limit=from.result_limit;out_rule.selected_methods=from.visited_methods;out_rule.decoded_bodies=from.decoded_methods;
-            for(const auto& match:from.matches){if(++rows>limits->max_total_rows)throw Rejected{DMG_BUDGET_EXCEEDED,"fast row limit"};auto desc=reader.describe_method(match.row.ref,static_cast<size_t>(limits->max_output_utf16_units-text));account(desc.owner);account(desc.name);account(desc.prototype);
-                OwnedMethod m{match.row,std::move(desc.owner),std::move(desc.name),std::move(desc.prototype),{}};m.calls.reserve(match.all_invokes.size());
+            for(const auto& match:from.matches){if(++rows>limits->max_total_rows)throw Rejected{DMG_BUDGET_EXCEEDED,"fast row limit"};
+                OwnedMethod m;m.row=match.row;emit_description(match.row.ref,static_cast<size_t>(limits->max_output_utf16_units-text),m.owner,m.name,m.prototype);
+                account(m.owner);account(m.name);account(m.prototype);m.calls.reserve(match.all_invokes.size());
                 for(const auto& call:match.all_invokes){if(++calls>limits->max_total_calls)throw Rejected{DMG_BUDGET_EXCEEDED,"fast call limit"};OwnedCall c{call.pc,call.index,call.extra_proto,call.opcode,static_cast<uint32_t>(call.kind),{},{},{},{}};
-                    if(call.kind!=dexmeguviz::instructions::ReferenceKind::call_site){auto target=reader.describe_method(call.index,static_cast<size_t>(limits->max_output_utf16_units-text));account(target.owner);account(target.name);account(target.prototype);c.owner=std::move(target.owner);c.name=std::move(target.name);c.prototype=std::move(target.prototype);}
-                    if(call.kind==dexmeguviz::instructions::ReferenceKind::method_and_proto){c.extra_prototype=reader.prototype_text(call.extra_proto,static_cast<size_t>(limits->max_output_utf16_units-text));account(c.extra_prototype);}m.calls.push_back(std::move(c));}
+                    if(call.kind!=dexmeguviz::instructions::ReferenceKind::call_site){emit_description(call.index,static_cast<size_t>(limits->max_output_utf16_units-text),c.owner,c.name,c.prototype);account(c.owner);account(c.name);account(c.prototype);}
+                    if(call.kind==dexmeguviz::instructions::ReferenceKind::method_and_proto){c.extra_prototype=memo_proto(call.extra_proto,static_cast<size_t>(limits->max_output_utf16_units-text));account(c.extra_prototype);}m.calls.push_back(std::move(c));}
                 out_rule.methods.push_back(std::move(m));}
             result->rules.push_back(std::move(out_rule));
         }*failure=UINT32_MAX;*out=result.release();return DMG_OK;

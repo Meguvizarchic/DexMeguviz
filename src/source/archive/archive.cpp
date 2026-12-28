@@ -8,6 +8,7 @@
 
 #include "archive.hpp"
 #include "miniz.h"
+#include "source/ordered_work.hpp"
 #include <algorithm>
 #include <cstring>
 #include <limits>
@@ -343,6 +344,113 @@ struct IteratorOwner {
     mz_zip_reader_extract_iter_state* value = nullptr;
     ~IteratorOwner() { if (value) mz_zip_reader_extract_iter_free(value); }
 };
+struct Item {
+    const Record* record;
+    uint64_t size;
+    uint64_t output_before;
+    uint32_t crc32;
+    bool wide;
+};
+// Checks one record and tells whether its contents have to be extracted.
+bool select(Context& context, mz_zip_archive& zip, const Directory& directory, const Record& record,
+    const Limits& limits, const Selection& selection, uint64_t total_output, Item& item) {
+    context.checkpoint();
+    mz_zip_archive_file_stat stat{};
+    if (!mz_zip_reader_file_stat(&zip, record.index, &stat)) context.library_error(zip);
+    const bool wide = validate_headers(context, directory, record, stat);
+    const bool directory_name = !record.name.empty() && record.name.back() == '/';
+    if (stat.m_is_directory && !directory_name)
+        throw Error(Status::unsupported, record.central_offset, "directory without trailing slash is unsupported");
+    if (directory_name) {
+        if (stat.m_uncomp_size != 0) throw Error(Status::corrupt_input, record.central_offset, "directory carries file contents");
+        return false;
+    }
+    if (selection.include && !selection.include(selection.context, record.name, record.index)) return false;
+    if (stat.m_uncomp_size > limits.max_entry_output_bytes ||
+        stat.m_uncomp_size > limits.max_total_output_bytes-total_output ||
+        stat.m_uncomp_size > std::numeric_limits<size_t>::max())
+        throw Error(Status::budget_exceeded, record.central_offset, "declared extraction output exceeds quota");
+    item = {&record, stat.m_uncomp_size, total_output, stat.m_crc32, directory.zip64 || wide};
+    return true;
+}
+Entry extract(Context& context, mz_zip_archive& zip, const Limits& limits, const Item& item, std::span<uint8_t> chunk) {
+    const auto& record = *item.record;
+    Entry entry(context.memory);
+    entry.index = record.index; entry.name = record.name;
+    entry.crc32 = item.crc32; entry.header_consistency_verified = true;
+    entry.zip64 = item.wide;
+    entry.bytes.reserve(static_cast<size_t>(item.size));
+    IteratorOwner iterator{mz_zip_reader_extract_iter_new(&zip, record.index, 0)};
+    if (!iterator.value) context.library_error(zip);
+    for (;;) {
+        context.checkpoint();
+        const size_t count = mz_zip_reader_extract_iter_read(iterator.value, chunk.data(), chunk.size());
+        if (context.failed) context.library_error(zip);
+        if (count == 0) break;
+        if (count > limits.max_entry_output_bytes-entry.bytes.size() ||
+            count > limits.max_total_output_bytes-item.output_before-entry.bytes.size())
+            throw Error(Status::budget_exceeded, record.central_offset, "actual extraction output exceeds quota");
+        if (entry.bytes.size() > item.size || count > item.size-entry.bytes.size())
+            throw Error(Status::corrupt_input, record.central_offset, "actual extraction exceeds declared size");
+        entry.bytes.insert(entry.bytes.end(), chunk.begin(), chunk.begin()+count);
+        context.checkpoint();
+    }
+    auto* final_iterator = std::exchange(iterator.value, nullptr);
+    if (!mz_zip_reader_extract_iter_free(final_iterator)) context.library_error(zip);
+    if (entry.bytes.size() != item.size)
+        throw Error(Status::corrupt_input, record.central_offset, "extracted size differs from declared size");
+    entry.crc_verified = true;
+    return entry;
+}
+struct Progress {
+    size_t record = 0;
+    uint64_t output = 0;
+};
+// Extracts leading entries on several threads. Nothing is reported from here: the serial loop
+// resumes at the first record that did not succeed, so it alone decides every error, and it
+// has the memory of the other threads back when it retries.
+Progress extract_ahead(const Context& shared, const mz_zip_archive& zip, const Directory& directory,
+    const std::pmr::vector<Record>& records, const Limits& limits, const Selection& selection,
+    std::pmr::vector<Entry>& result) noexcept {
+    Progress done;
+    try {
+        std::pmr::vector<Item> items(shared.memory);
+        size_t planned = 0;
+        uint64_t output = 0;
+        {
+            Context context{shared.input, shared.memory, shared.cancel};
+            auto view = zip;
+            view.m_pAlloc_opaque = &context; view.m_pIO_opaque = &context;
+            try {
+                for (; planned < records.size(); ++planned) {
+                    Item item{};
+                    if (!select(context, view, directory, records[planned], limits, selection, output, item)) continue;
+                    items.push_back(item);
+                    output += item.size;
+                }
+            } catch (const Error&) {}
+        }
+        if (items.size() < 2) return done;
+        std::pmr::vector<Entry> ready(shared.memory);
+        ready.reserve(items.size());
+        for (size_t i = 0; i < items.size(); ++i) ready.emplace_back(shared.memory);
+        // miniz keeps its error state and callbacks in mz_zip_archive; the directory behind it is only read.
+        const auto first = run_ordered(items.size(), limits.workers, [&](size_t i) {
+            Context context{shared.input, shared.memory, shared.cancel};
+            auto view = zip;
+            view.m_pAlloc_opaque = &context; view.m_pIO_opaque = &context;
+            std::pmr::vector<uint8_t> chunk(limits.chunk_bytes, shared.memory);
+            ready[i] = extract(context, view, limits, items[i], chunk);
+        }).index;
+        for (size_t i = first; i < ready.size(); ++i) Entry(std::move(ready[i]));
+        for (size_t i = 0; i < first; ++i) {
+            result.push_back(std::move(ready[i]));
+            done = {static_cast<size_t>(items[i].record-records.data())+1, items[i].output_before+items[i].size};
+        }
+        if (first == items.size()) done.record = planned;
+    } catch (...) {}
+    return done;
+}
 }
 
 std::pmr::vector<Entry> read(std::span<const uint8_t> input, const Limits& limits,
@@ -363,53 +471,15 @@ std::pmr::vector<Entry> read(std::span<const uint8_t> input, const Limits& limit
         if (zip.m_total_files != directory.count || zip.m_central_directory_file_ofs != directory.offset)
             throw Error(Status::corrupt_input, directory.offset, "backend directory disagrees with bounded preflight");
         std::pmr::vector<Entry> result(memory);
+        Progress done;
+        if (limits.workers > 1) done = extract_ahead(context, zip, directory, records, limits, selection, result);
         std::pmr::vector<uint8_t> chunk(memory);
         chunk.resize(limits.chunk_bytes);
-        uint64_t total_output = 0;
-        for (const auto& record : records) {
-            context.checkpoint();
-            mz_zip_archive_file_stat stat{};
-            if (!mz_zip_reader_file_stat(&zip, record.index, &stat)) context.library_error(zip);
-            const bool wide = validate_headers(context, directory, record, stat);
-            const bool directory_name = !record.name.empty() && record.name.back() == '/';
-            if (stat.m_is_directory && !directory_name)
-                throw Error(Status::unsupported, record.central_offset, "directory without trailing slash is unsupported");
-            if (directory_name) {
-                if (stat.m_uncomp_size != 0) throw Error(Status::corrupt_input, record.central_offset, "directory carries file contents");
-                continue;
-            }
-            if (selection.include && !selection.include(selection.context, record.name, record.index)) continue;
-            if (stat.m_uncomp_size > limits.max_entry_output_bytes ||
-                stat.m_uncomp_size > limits.max_total_output_bytes-total_output ||
-                stat.m_uncomp_size > std::numeric_limits<size_t>::max())
-                throw Error(Status::budget_exceeded, record.central_offset, "declared extraction output exceeds quota");
-            Entry entry(memory);
-            entry.index = record.index; entry.name = record.name;
-            entry.crc32 = stat.m_crc32; entry.header_consistency_verified = true;
-            entry.zip64 = directory.zip64 || wide;
-            entry.bytes.reserve(static_cast<size_t>(stat.m_uncomp_size));
-            IteratorOwner iterator{mz_zip_reader_extract_iter_new(&zip, record.index, 0)};
-            if (!iterator.value) context.library_error(zip);
-            for (;;) {
-                context.checkpoint();
-                const size_t count = mz_zip_reader_extract_iter_read(iterator.value, chunk.data(), chunk.size());
-                if (context.failed) context.library_error(zip);
-                if (count == 0) break;
-                if (count > limits.max_entry_output_bytes-entry.bytes.size() ||
-                    count > limits.max_total_output_bytes-total_output)
-                    throw Error(Status::budget_exceeded, record.central_offset, "actual extraction output exceeds quota");
-                if (entry.bytes.size() > stat.m_uncomp_size || count > stat.m_uncomp_size-entry.bytes.size())
-                    throw Error(Status::corrupt_input, record.central_offset, "actual extraction exceeds declared size");
-                entry.bytes.insert(entry.bytes.end(), chunk.begin(), chunk.begin()+count);
-                total_output += count;
-                context.checkpoint();
-            }
-            auto* final_iterator = std::exchange(iterator.value, nullptr);
-            if (!mz_zip_reader_extract_iter_free(final_iterator)) context.library_error(zip);
-            if (entry.bytes.size() != stat.m_uncomp_size)
-                throw Error(Status::corrupt_input, record.central_offset, "extracted size differs from declared size");
-            entry.crc_verified = true;
-            result.push_back(std::move(entry));
+        for (; done.record < records.size(); ++done.record) {
+            Item item{};
+            if (!select(context, zip, directory, records[done.record], limits, selection, done.output, item)) continue;
+            result.push_back(extract(context, zip, limits, item, chunk));
+            done.output += item.size;
         }
         context.checkpoint();
         if (!mz_zip_reader_end(&zip)) context.library_error(zip);

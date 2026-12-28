@@ -171,8 +171,8 @@ def check_publication(pom_bytes,module_bytes,aar_bytes):
     if not isinstance(component,dict) or (component.get('group'),component.get('module'),component.get('version'))!=(group,artifact,version):
         raise ValueError('POM/module coordinates differ')
     variants=metadata.get('variants')
-    if not isinstance(variants,list) or len(variants)!=2:raise ValueError('expected two module variants')
-    usages=[];names=[];artifact_name=None
+    if not isinstance(variants,list) or len(variants) not in (2,4):raise ValueError('expected two library variants and an optional sources/javadoc pair')
+    usages=[];names=[];documentation={}
     for variant in variants:
         if not isinstance(variant,dict) or not isinstance(variant.get('name'),str) or not variant['name']:
             raise ValueError('invalid module variant')
@@ -185,22 +185,32 @@ def check_publication(pom_bytes,module_bytes,aar_bytes):
         if not isinstance(attributes,dict):raise ValueError('module variant attributes missing')
         usage=attributes.get('org.gradle.usage')
         if usage not in ('java-api','java-runtime'):raise ValueError('invalid module usage')
-        usages.append(usage)
         files=variant.get('files')
         if not isinstance(files,list) or len(files)!=1 or not isinstance(files[0],dict):raise ValueError('invalid module artifact list')
         record=files[0];name=record.get('name');url=record.get('url')
+        if attributes.get('org.gradle.category')=='documentation':
+            # Only metadata is audited here; the jars are not inputs of this tool.
+            docstype=attributes.get('org.gradle.docstype')
+            if docstype not in ('sources','javadoc') or docstype in documentation or usage!='java-runtime':
+                raise ValueError('invalid module documentation variant')
+            jar_name=artifact+'-'+version+'-'+docstype+'.jar'
+            if name!=jar_name or url!=jar_name:raise ValueError('invalid module artifact name/url')
+            if type(record.get('size')) is not int or record['size']<=0 or not isinstance(record.get('sha256'),str) or not re.fullmatch(r'[0-9a-f]{64}',record['sha256']):
+                raise ValueError('invalid module documentation digest')
+            documentation[docstype]=record['sha256'];continue
+        usages.append(usage)
         if name!=expected_name or url!=expected_name:
             raise ValueError('invalid module artifact name/url')
-        if artifact_name is not None and artifact_name!=name:raise ValueError('module variants reference different artifacts')
-        artifact_name=name
         if type(record.get('size')) is not int or record['size']!=len(aar_bytes) or record.get('sha256')!=hashlib.sha256(aar_bytes).hexdigest():
             raise ValueError('module artifact does not match audited AAR')
         for algorithm in ('sha512','sha1','md5'):
             if algorithm in record and record[algorithm]!=hashlib.new(algorithm,aar_bytes).hexdigest():
                 raise ValueError('module artifact '+algorithm+' mismatch')
-    if len(set(names))!=2 or sorted(usages)!=['java-api','java-runtime']:
+    if len(set(names))!=len(variants) or sorted(usages)!=['java-api','java-runtime']:
         raise ValueError('module variants must contain one API and one runtime variant')
-    return {'group':group,'artifact':artifact,'version':version,'aar_sha256':hashlib.sha256(aar_bytes).hexdigest()}
+    result={'group':group,'artifact':artifact,'version':version,'aar_sha256':hashlib.sha256(aar_bytes).hexdigest()}
+    if documentation:result['declared_documentation_sha256']=documentation
+    return result
 
 
 def check_binder_class(clazz,name):
@@ -379,6 +389,36 @@ def check_native_apk_fast_class(clazz,name):
     elif name.endswith('$Result'):
         wf={(x.encode(),b'Ljava/util/List;',17) for x in ('inputs','ordered')}
     if methods!=want or fields!=wf:raise ValueError('unexpected native APK public ABI: '+name)
+
+
+CACHED_APK_FAST_CLASSES=['CachedApkFastQuery','CachedApkFastQuery$Identity','CachedApkFastQuery$Limits','CachedApkFastQuery$Config',
+    'CachedApkFastQuery$Statistics','CachedApkFastQuery$Resolved','CachedApkFastQuery$KeyTooLarge','CachedApkFastQuery$Key','CachedApkFastQuery$1']
+
+def check_cached_apk_fast_class(clazz,name):
+    if name not in CACHED_APK_FAST_CLASSES:raise ValueError('unknown cached APK query class')
+    identity=name.endswith('$Identity');private=name.endswith(('$Resolved','$KeyTooLarge','$Key'));synthetic=name.endswith('$1')
+    parent=b'java/lang/Enum' if identity else b'java/lang/Exception' if name.endswith('$KeyTooLarge') else b'java/lang/Object'
+    if clazz['flags']!=(0x1020 if synthetic else 0x4031 if identity else 0x0030 if private else 0x0031) or clazz['superclass']!=parent:
+        raise ValueError('cached APK query class identity: '+name)
+    if any(m['access']&0x0100 for m in clazz['methods']):raise ValueError('cached APK wrapper must not declare JNI')
+    p=b'io/github/jichuo1/dexmeguviz/';c=p+b'CachedApkFastQuery';n=p+b'NativeApkFastQuery';f=p+b'FastDexQuery'
+    methods={(m['name'],m['descriptor'],m['access']) for m in clazz['methods'] if m['access']&1}
+    fields={(x['name'],x['descriptor'],x['access']) for x in clazz['fields'] if x['access']&1}
+    want=set();wf=set()
+    if name=='CachedApkFastQuery':
+        want={(b'<init>',b'(Ljava/io/File;L'+c+b'$Config;)V',1),(b'<init>',b'(Ljava/io/File;)V',1),
+              (b'queryAll',b'(Ljava/util/List;[[B[ZL'+n+b'$Policy;L'+f+b'$InputAssumption;L'+n+b'$SourceLimits;L'+f+b'$Limits;ZI)L'+n+b'$Result;',1),
+              (b'clear',b'()V',1),(b'statistics',b'()L'+c+b'$Statistics;',1),(b'close',b'()V',1)}
+    elif identity:
+        t=b'L'+c+b'$Identity;';want={(b'values',b'()['+t,9),(b'valueOf',b'(Ljava/lang/String;)'+t,9)};wf={(x,t,0x4019) for x in (b'STAT',b'ENTRIES',b'DIGEST')}
+    elif name.endswith('$Limits'):
+        want={(b'<init>',b'(JJI)V',1),(b'defaults',b'()L'+c+b'$Limits;',9)};wf={(b'maxRecordBytes',b'J',17),(b'maxTotalBytes',b'J',17),(b'maxRecords',b'I',17)}
+    elif name.endswith('$Config'):
+        want={(b'<init>',b'(L'+c+b'$Identity;L'+c+b'$Limits;Z)V',1),(b'defaults',b'()L'+c+b'$Config;',9)}
+        wf={(b'identity',b'L'+c+b'$Identity;',17),(b'limits',b'L'+c+b'$Limits;',17),(b'readOnly',b'Z',17)}
+    elif name.endswith('$Statistics'):
+        wf={(x.encode(),b'J',17) for x in ('hits','misses','rejected','published','writeFailures','evicted','suppressedWrites','bypasses','readFailures','identityMicros','readMicros','decodeMicros')}
+    if methods!=want or fields!=wf:raise ValueError('unexpected cached APK public ABI: '+name)
 
 
 def check_parallel_fast_query_class(clazz,name):
@@ -833,6 +873,8 @@ def main():
             expected_classes.update(parallel_fast_query_classes)
             native_apk_fast_classes={prefix+n+'.class' for n in NATIVE_APK_FAST_CLASSES}
             expected_classes.update(native_apk_fast_classes)
+            cached_apk_fast_classes={prefix+n+'.class' for n in CACHED_APK_FAST_CLASSES}
+            expected_classes.update(cached_apk_fast_classes)
             fast_query_classes={prefix+n+'.class' for n in ['FastDexQuery','FastDexQuery$Failure','FastDexQuery$Limits','FastDexQuery$InputAssumption','FastDexQuery$Plans','FastDexQuery$Call','FastDexQuery$Method','FastDexQuery$DexClass','FastDexQuery$RuleResult','FastDexQuery$Result']}
             expected_classes.update(fast_query_classes)
             caller_relation_classes={prefix+n+'.class' for n in ['CallerFieldRelationResult','CallerFieldRelationResult$Status','CallerFieldRelationResult$Relation','CallerFieldRelationResult$Node','CallerFieldRelationResult$Edge','CallerFieldRelationResult$InterfaceObjectCheck']}
@@ -876,6 +918,7 @@ def main():
                 elif name in parallel_dex_query_classes:check_parallel_dex_query_class(parsed,name[len(prefix):-6])
                 elif name in parallel_fast_query_classes:check_parallel_fast_query_class(parsed,name[len(prefix):-6])
                 elif name in native_apk_fast_classes:check_native_apk_fast_class(parsed,name[len(prefix):-6])
+                elif name in cached_apk_fast_classes:check_cached_apk_fast_class(parsed,name[len(prefix):-6])
                 elif name in fast_query_classes:
                     natives={(m['name'],m['descriptor'],m['access']) for m in parsed['methods'] if m['access']&0x0100}
                     want={(b'nativeCompile',b'([[B[Z)J',0x010a),(b'nativeScan',b'(J[BJIIJIII)[B',0x010a),(b'nativeClose',b'(J)V',0x010a),(b'nativeScanArchives',b'(J[Ljava/lang/String;[Ljava/lang/String;[Z[J[JZI)[B',0x010a)} if name==prefix+'FastDexQuery.class' else set()

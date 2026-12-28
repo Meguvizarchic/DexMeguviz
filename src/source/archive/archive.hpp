@@ -35,6 +35,9 @@ struct Limits {
     uint64_t max_entry_output_bytes = 64ull * 1024 * 1024;
     uint64_t max_total_output_bytes = 256ull * 1024 * 1024;
     size_t chunk_bytes = 64 * 1024;
+    // Threads extracting entries, including the caller. Above 1, memory and cancel are used
+    // from several threads at once. Results and errors do not depend on it.
+    size_t workers = 1;
 };
 struct Cancel {
     bool (*requested)(void*) noexcept = nullptr;

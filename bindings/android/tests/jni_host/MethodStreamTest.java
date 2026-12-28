@@ -43,6 +43,9 @@ public final class MethodStreamTest {
         try{session.queryMethods(afterSession,0);throw new AssertionError("closed stream accepted");}catch(IllegalStateException expected){}
         afterSession.close();
         try{NativeEngine.openMethodStream(new byte[][]{q("{\"schema_version\":1,\"relation\":\"class_defs\"}")},32L<<20,256L<<20);throw new AssertionError("unsupported query accepted");}catch(NativeEngine.NativeFailure expected){check(expected.status==3,"unsupported profile");}
+        byte[][] many=new byte[129][];for(int i=0;i<many.length;++i)many[i]=queries[i%2];
+        try{NativeEngine.openMethodStream(many,32L<<20,256L<<20);throw new AssertionError("129 queries accepted");}catch(IllegalArgumentException expected){}
+        try(var full=NativeEngine.openMethodStream(java.util.Arrays.copyOf(many,128),32L<<20,256L<<20);var s=full.openRawDex(a,"slot")){same(full.queryMethods(s,126),s.queryMethods(queries[0]));same(full.queryMethods(s,127),s.queryMethods(queries[1]));}
         System.out.println("PASS reusable plans, streaming snapshots, results, ownership and profile checks");
     }
 }

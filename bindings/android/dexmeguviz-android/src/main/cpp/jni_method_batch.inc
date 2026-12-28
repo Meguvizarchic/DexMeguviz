@@ -89,7 +89,7 @@ static jobject execute_method_batch(JNIEnv* env,jobject snapshot,jboolean source
                 if(i==0)selected_scope=std::move(current);else if(current.slots!=selected_scope.slots||current.sources!=selected_scope.sources){batch_failure(env,DMG_SOURCE_MISMATCH,i);return nullptr;}}
             identities.emplace_back(info.query_id);queries.push_back(q.get());owned.push_back(std::move(q));
         }
-        return execute_compiled_method_batch(env,owner,queries,identities,cache_bytes,cache_work,source_set,scoped,selected_scope,0);
+        return execute_compiled_method_batch(env,owner,queries,identities,cache_bytes,cache_work,source_set,scoped,selected_scope,scoped?0u:DMG_MULTI_FUSE_METHOD_ENUM_V1);
     }catch(const std::bad_alloc&){batch_failure(env,DMG_OUT_OF_MEMORY,-1);}catch(...){batch_failure(env,DMG_INTERNAL_ERROR,-1);}return nullptr;
 }
 

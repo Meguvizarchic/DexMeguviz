@@ -15,7 +15,7 @@ from zipfile import ZipFile
 import argparse,ctypes,hashlib,json,os,re,shutil,subprocess,sys,threading,time
 from launcher_log import redact_launcher
 
-SOURCE_DIRS=('src','include','cli','cmake','third_party/miniz','bindings/android','tests/fixtures','tests/integration','tools/evidence_verifier')
+SOURCE_DIRS=('src','include','cli','cmake','third_party/miniz','third_party/libdeflate','bindings/android','tests/fixtures','tests/integration','tools/evidence_verifier')
 OMIT_DIRS={'.git','.gradle','.cxx','build','build-debug','build-release','CMakeFiles','__pycache__','.idea'}
 OMIT_SUFFIXES={'.obj','.ilk','.pdb','.lib','.dll','.exe','.aar','.class','.pyc','.o','.a','.so','.log','.stdout','.stderr'}
 MAX_LOG=32*1024*1024
@@ -41,7 +41,7 @@ def windows_options(value):
 def select_sources(root,overlay):
     selected={}
     for base in [root]+([overlay] if overlay else []):
-        paths=[base/'CMakeLists.txt',base/'CMakePresets.json']
+        paths=[base/name for name in ('CMakeLists.txt','CMakePresets.json','LICENSE','NOTICE','THIRD_PARTY_NOTICES','third_party/sqlite/UPSTREAM-NOTICE.txt')]
         for folder in SOURCE_DIRS:
             start=base/folder
             if not start.exists():continue
@@ -80,10 +80,10 @@ def main():
     readelf=plain_path(a.readelf) if a.readelf else ndk/'toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-readelf.exe'
     compiler_manifest=plain_path(a.compiler_inputs);compiler=json.loads(compiler_manifest.read_text(encoding='utf-8-sig'));need(isinstance(compiler,list) and 1<=len(compiler)<=32,'compiler manifest shape')
     for item in compiler:need(digest(Path(item['path']))==item['sha256'],'compiler input digest mismatch')
-    jars=[Path(x['path']).resolve() for x in compiler];stdlib=next(x for x in jars if x.name=='kotlin-stdlib-2.4.21.jar');annotations=next(x for x in jars if x.name=='annotations-13.0.jar')
+    jars=[Path(x['path']).resolve() for x in compiler];kotlin_version=re.search(r'(?m)^kotlin\s*=\s*"([^"]+)"',source('bindings/android/gradle/libs.versions.toml').read_text())[1];stdlib=next(x for x in jars if x.name=='kotlin-stdlib-'+kotlin_version+'.jar');annotations=next(x for x in jars if x.name=='annotations-13.0.jar')
     suite_path=plain_path(a.suite) if a.suite else Path(__file__).with_name('android_suite_v1.json').resolve();suite=json.loads(suite_path.read_text());need(suite.get('schema_version')==1,'suite version')
     for item in suite['java']+suite['kotlin']:
-        need(re.fullmatch(r'io\.github\.jichuo1\.dexmeguviz\.[A-Za-z0-9_$]+',item['class']) is not None,'invalid consumer class')
+        need(re.fullmatch(r'(?:io\.github\.jichuo1\.dexmeguviz\.)?[A-Za-z_$][A-Za-z0-9_$]*',item['class']) is not None,'invalid consumer class')
         for rel in [item['source'],*item['fixtures']]:source(rel)
     taskkill=Path(os.environ['SystemRoot'])/'System32/taskkill.exe'
     tools=[Path(__file__).resolve(),Path(__file__).with_name('launcher_log.py').resolve(),suite_path,Path(sys.executable),jdk/'release',jdk/'bin/java.exe',jdk/'bin/javac.exe',jdk/'lib/modules',jdk/'include/jni.h',cmake,android,r8,readelf,compiler_manifest,taskkill,*jars,*gradle.rglob('*.jar'),ndk/'source.properties',ndk/'build/cmake/android.toolchain.cmake']

@@ -1,0 +1,63 @@
+name: Host Gates
+
+on:
+  push:
+    branches: ["main", "ci/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: host-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-gcc, os: ubuntu-24.04, cc: gcc, cxx: g++ }
+          - { name: linux-clang, os: ubuntu-24.04, cc: clang, cxx: clang++ }
+          - { name: linux-asan-ubsan, os: ubuntu-24.04, cc: clang, cxx: clang++, options: "-DDMG_ENABLE_ASAN=ON" }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, cc: gcc, cxx: g++ }
+          - { name: windows-msvc, os: windows-2022 }
+          - name: linux-optional-tools
+            os: ubuntu-24.04
+            cc: gcc
+            cxx: g++
+            options: >-
+              -DDMG_BUILD_CORRESPONDENCE_TOOL=ON -DDMG_BUILD_DATAFLOW_TOOL=ON -DDMG_BUILD_DEX041_TOOL=ON
+              -DDMG_BUILD_SCAN_CACHE=ON -DDMG_BUILD_SQLITE_PROTO_TESTS=ON -DDMG_WITH_PERSISTENT_FACTS=ON
+              -DDMG_WITH_SQLITE=ON
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUTF8: "1"
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Python 3.14 on Windows bundles zlib-ng, whose output differs from the pinned fixtures.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Rebuild fixtures
+        run: python tools/ci/build_fixtures.py
+      - name: Select compiler
+        if: matrix.cc
+        shell: bash
+        run: |
+          echo "CC=${{ matrix.cc }}" >> "$GITHUB_ENV"
+          echo "CXX=${{ matrix.cxx }}" >> "$GITHUB_ENV"
+      - name: Configure
+        run: cmake -S . -B build/ci -DCMAKE_BUILD_TYPE=Debug ${{ matrix.options }}
+      - name: Build
+        run: cmake --build build/ci --config Debug --parallel 4
+      - name: Test
+        run: python tools/ci/run_ctest.py build/ci -C Debug --parallel 4 --timeout 600

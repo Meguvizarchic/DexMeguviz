@@ -1,0 +1,77 @@
+{
+  "name": "libdeflate",
+  "version": "1.26",
+  "license": "MIT",
+  "license_file": "COPYING",
+  "license_sha256": "4ad69099cb4374836fd27583d9991e2838cd86b6e4666ab26b2d32582c91e73a",
+  "upstream_url": "https://github.com/ebiggers/libdeflate",
+  "release_url": "https://github.com/ebiggers/libdeflate/releases/tag/v1.26",
+  "source_revision": "92e6a0db9fa848d742f9eb286c92afc60f2c3dda",
+  "tag_object": "75390569905da2f4aa03c5bc03e03c9d18b9b2d0",
+  "archive_url": "https://github.com/ebiggers/libdeflate/releases/download/v1.26/libdeflate-1.26.tar.gz",
+  "archive_bytes": 187565,
+  "digest_algorithm": "sha256",
+  "digest": "125856d4656e0feab660f94842f835923410c9281fedbcee64598c918da42b5a",
+  "local_digest_verified": true,
+  "vendored_subset": "decompression only: raw DEFLATE decoder, utils.c allocator glue and arch CPU-feature detection (x86 + arm). Compression, zlib/gzip wrappers, adler32/crc32 and the programs/ tree are not vendored; dmg_libdeflate never builds them.",
+  "transitive_dependencies": [],
+  "upstream_sources_modified": false,
+  "files": {
+    "common_defs.h": {
+      "bytes": 21442,
+      "sha256": "fe0dfdb4dadf413fcac6d011f678e644127f2361fbf46181bafb4f6c4265814c"
+    },
+    "COPYING": {
+      "bytes": 1078,
+      "sha256": "4ad69099cb4374836fd27583d9991e2838cd86b6e4666ab26b2d32582c91e73a"
+    },
+    "libdeflate.h": {
+      "bytes": 17157,
+      "sha256": "1bb50a3ff8c6980c1031c0e9bb324cf99df51379fdca77a358644cca841765cc"
+    },
+    "lib/arm/cpu_features.c": {
+      "bytes": 8329,
+      "sha256": "ab7fb53d8b5b991200e986f20b66f71549a28bbe54b904f37ef81a4696780048"
+    },
+    "lib/arm/cpu_features.h": {
+      "bytes": 7107,
+      "sha256": "0cff5c0110021dc8b18511e328f913f1bad21f31ad927497d1f428db4e6ed239"
+    },
+    "lib/cpu_features_common.h": {
+      "bytes": 2788,
+      "sha256": "f4eb0800558e9116dd14446ccfb9b1896f970aec6de42c18366a29bde73fd0da"
+    },
+    "lib/decompress_template.h": {
+      "bytes": 25048,
+      "sha256": "ade3034c1d5c840cb31bd9738a015be804862a8dfce03c14ac2f5b3a826792b8"
+    },
+    "lib/deflate_constants.h": {
+      "bytes": 1747,
+      "sha256": "72ea6e5f0abe53e781203e3f383603a765a768b860a09b3356be36bfd87c8af3"
+    },
+    "lib/deflate_decompress.c": {
+      "bytes": 49357,
+      "sha256": "f4299b3a688b5768c3a8790339e47e02a6e6247d3675b0fafe412a1fc9bd995f"
+    },
+    "lib/lib_common.h": {
+      "bytes": 3624,
+      "sha256": "e7aa1f2750434e1019ffabda577dab0fdf5b95f010f6f20aa7e21323b3bcceea"
+    },
+    "lib/utils.c": {
+      "bytes": 3425,
+      "sha256": "3d4c9f6d488610d4d9ff314b2dc783e24079325b78af13d3ee37b18fcc0b0d8a"
+    },
+    "lib/x86/cpu_features.c": {
+      "bytes": 6371,
+      "sha256": "9ed976e4c66478e8b6a8856424816147a971f75894c66f03274ab8119074dde0"
+    },
+    "lib/x86/cpu_features.h": {
+      "bytes": 5396,
+      "sha256": "1fa71a4fdf117120a08f3f46990b2cee5d3cbef0610d77fb40d19a0e5387807b"
+    },
+    "lib/x86/decompress_impl.h": {
+      "bytes": 2190,
+      "sha256": "81ab9fd7d4723fdc7ae81dca82f817bcecb7baf5bdfffde0ccfbba70569ac2f1"
+    }
+  }
+}

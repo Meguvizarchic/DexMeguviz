@@ -8,6 +8,7 @@
 
 #include "evaluate.hpp"
 #include "facts_cache.hpp"
+#include "execution/budget/account.hpp"
 #include "query/numeric_match.hpp"
 #include "query/reflection_flags.hpp"
 #include "query/class_annotation_flags.hpp"
@@ -19,6 +20,8 @@
 #include "caller_field_relation.hpp"
 #include "interface_fields.hpp"
 #include "interface_fields_v11.hpp"
+#include <bit>
+#include <array>
 #include <algorithm>
 #include <deque>
 #include <memory>
@@ -172,14 +175,68 @@ bool text_match(const query::TextMatcher& matcher,std::u16string_view value,Work
     for(size_t i=0,j=0;i<value.size();++i){work.charge();while(j&&unit(value[i])!=matcher.text[j]){work.charge();j=matcher.prefix[j-1];}if(unit(value[i])==matcher.text[j])++j;if(j==matcher.text.size())return true;}return false;
 }
 std::u16string_view type_name(const Facts& facts,uint32_t type){return facts.strings[facts.types[type]];}
+// One checked decode of the current method shared by fused rules. A failed or
+// over-budget attempt yields nothing, so each rule reruns its own decode and
+// keeps its scalar error, offset and work accounting. Decoder storage is reused
+// from one method to the next; larger methods extend it from the same resource.
+class SharedMethodFacts {
+public:
+    static constexpr uint32_t shareable=instructions::strings|instructions::invokes|instructions::fields;
+    SharedMethodFacts(uint32_t demand,std::pmr::memory_resource* memory):demand(demand),memory(memory),buffer(memory){}
+    void reset()noexcept{value.reset();arena.reset();attempted=false;}
+    const dexmeguviz::facts::MethodFacts* get(const SourceView& source,uint32_t ordinal,uint32_t wanted,uint64_t remaining,FactsCache* cache){
+        if(!wanted||(wanted&~demand))return nullptr;
+        if(!attempted){
+            attempted=true;if(cache)++cache->profile_stats.physical_collects;
+            try{open();value.emplace(dexmeguviz::facts::collect_method(source.bytes,*source.facts,ordinal,demand,&*arena,nullptr,nullptr,remaining));}
+            catch(const instructions::DecodeError&){}
+            catch(const BudgetExceeded&){}
+        }
+        return value&&value->validation_work<=remaining?&*value:nullptr;
+    }
+private:
+    static constexpr size_t buffer_bytes=size_t{128}<<10;
+    // A new arena per method: release() need not return to the initial buffer.
+    // The buffer is optional; decoding itself still reports a failed allocation.
+    void open(){
+        if(!prepared){prepared=true;try{buffer.resize(buffer_bytes);}catch(const std::bad_alloc&){}}
+        if(buffer.empty())arena.emplace(memory);else arena.emplace(buffer.data(),buffer.size(),memory);
+    }
+    uint32_t demand;std::pmr::memory_resource* memory;bool attempted=false,prepared=false;
+    // The decoded value lives in the arena, which starts in the buffer.
+    std::pmr::vector<std::byte> buffer;
+    std::optional<std::pmr::monotonic_buffer_resource> arena;
+    std::optional<dexmeguviz::facts::MethodFacts> value;
+};
 class Evaluator {
 public:
     Evaluator(const SourceView& source,const query::Plan& plan,Work& work,std::pmr::memory_resource* memory,
-        InheritanceScope* inheritance=nullptr,bool inheritance_complete=false,FactsCache* shared_facts=nullptr,const query::RelNode* graph_scope=nullptr):
-        proof(memory),source(source),facts(*source.facts),plan(plan),work(work),memory(memory),inheritance(inheritance),inheritance_complete(inheritance_complete),cache(shared_facts),cache_graph_scope(graph_scope),exact_ids(plan.texts.size(),-2,memory),opcode_body(memory){}
+        InheritanceScope* inheritance=nullptr,bool inheritance_complete=false,FactsCache* shared_facts=nullptr,const query::RelNode* graph_scope=nullptr,SharedMethodFacts* fused_body=nullptr):
+        proof(memory),source(source),facts(*source.facts),plan(plan),work(work),memory(memory),inheritance(inheritance),inheritance_complete(inheritance_complete),cache(shared_facts),cache_graph_scope(graph_scope),fused_body(fused_body),exact_ids(plan.texts.size(),-2,memory),opcode_body(memory){}
     ~Evaluator(){reset_body();}
     Truth run(uint32_t ordinal){
         return run(ordinal,plan.root,plan.relation);
+    }
+    Truth run(uint32_t ordinal,const EntityView& view){
+        current=ordinal;row=view;current_use=nullptr;current_relation=view.kind;relation_node=query::none;reset_body();proof.clear();work.check();recording=false;return evaluate(plan.root);
+    }
+    // run(ordinal,view) only decides. Most rows never match, so the witnesses of
+    // a match are produced here by replaying the same method on its retained
+    // facts. Every profile counter keeps the value of the deciding pass.
+    void prove(){
+        struct Restore {Evaluator& self;Profile profile;~Restore(){self.work.progress.profile=profile;self.recording=false;self.retained=nullptr;}} restore{*this,work.progress.profile};
+        proof.clear();work.progress.profile.work_units=0;retained=body;body=nullptr;recording=true;
+        if(evaluate(plan.root)!=Truth::yes)throw query::Error(query::ErrorCode::invalid,"witness replay differs from its decision");
+    }
+    // Decide consecutive metadata conditions for one prototype or owner key. The
+    // outcome and its work depend on that key alone; counters stay untouched.
+    struct Screened {bool rejected;uint64_t work;};
+    Screened screen(const EntityView& view,std::span<const uint32_t> conditions){
+        auto& units=work.progress.profile.work_units;
+        struct Restore {uint64_t& units;uint64_t value;~Restore(){units=value;}} restore{units,units};
+        units=0;current=view.ordinal;row=view;current_use=nullptr;current_relation=view.kind;relation_node=query::none;recording=false;
+        for(auto index:conditions)if(!plan.nodes[index].demand_mask&&evaluate(index)==Truth::no)return {true,units};
+        return {false,units};
     }
     Truth run(uint32_t ordinal,uint32_t predicate,query::Relation relation,uint32_t operation=query::none){
         current=ordinal;row=entity(source,relation,ordinal);current_use=nullptr;current_relation=relation;relation_node=operation;reset_body();proof.clear();work.check();return evaluate(predicate);
@@ -216,7 +273,7 @@ public:
     std::pmr::vector<Witness> proof;
 private:
     const SourceView& source;const Facts& facts;const query::Plan& plan;Work& work;std::pmr::memory_resource* memory;
-    InheritanceScope* inheritance;bool inheritance_complete;FactsCache* cache;const query::RelNode* cache_graph_scope;
+    InheritanceScope* inheritance;bool inheritance_complete;FactsCache* cache;const query::RelNode* cache_graph_scope;SharedMethodFacts* fused_body;
     query::class_annotation_match::MapCache annotation_map;
     std::pmr::vector<int64_t> exact_ids;
     std::pmr::vector<instructions::Instruction> opcode_body;
@@ -227,7 +284,8 @@ private:
     std::optional<RecordingResource> recorder;
     std::optional<dexmeguviz::facts::MethodFacts> owned_body;
     const dexmeguviz::facts::MethodFacts* body=nullptr;
-    bool replayed=false;
+    const dexmeguviz::facts::MethodFacts* retained=nullptr;
+    bool replayed=false,recording=true;
     void reset_body()noexcept{
         body=nullptr;owned_body.reset();recorder.reset();
         // Release prior method instructions before the next checked decode.
@@ -240,6 +298,7 @@ private:
     const Prototype& prototype()const{return *row.proto;}
     bool matches(uint32_t matcher,std::u16string_view value){return matcher==query::none||text_match(plan.texts[matcher],value,work);}
     void witness(WitnessKind kind,uint32_t node,Truth matched,uint32_t pc=UINT32_MAX,uint32_t opcode=0,uint32_t index=UINT32_MAX,uint32_t reference_kind=0,uint32_t proto=UINT32_MAX){
+        if(!recording)return;
         proof.push_back({kind,plan.nodes[node].stable_id,static_cast<uint32_t>(matched),pc,opcode,index,reference_kind,proto,body?body->decoded_code_units:0});
         auto& w=proof.back();w.relation_node=relation_node;w.source_index=source.source_index;w.entity_ordinal=current;w.entity_relation=current_relation;w.entity_pc=current_use?current_use->key.dex_pc:UINT32_MAX;
     }
@@ -254,20 +313,21 @@ private:
         stored=found==symbols::no_index?-1:static_cast<int64_t>(found);return stored;
     }
     void ensure_body(){
-        if(body)return;++work.progress.profile.fact_requests;work.check();
+        if(body)return;if(retained){body=retained;return;}++work.progress.profile.fact_requests;work.check();
         const auto remaining=plan.max_work-work.progress.profile.work_units;
         const bool opcode_requested=(plan.demand_mask&instructions::opcode_list)!=0;
-        if(cache&&!opcode_requested){body=cache->find(source,current,plan,remaining,memory,cache_graph_scope,inheritance_complete);if(body)replayed=true;}
+        if(fused_body)body=fused_body->get(source,current,plan.demand_mask,remaining,cache);
+        if(!body&&cache&&!opcode_requested){body=cache->find(source,current,plan,remaining,memory,cache_graph_scope,inheritance_complete);if(body)replayed=true;}
         try{if(!body){
             auto* decoder_memory=memory;
-            const bool recording=cache&&!opcode_requested&&cache->can_record(source,plan,cache_graph_scope);
+            const bool publishing=cache&&!opcode_requested&&cache->can_record(source,plan,cache_graph_scope);
             if(cache&&(!cache->method_provider()||opcode_requested))++cache->profile_stats.physical_collects;
-            if(recording){cache->begin_recording();recorder.emplace(memory,&cache->recording);decoder_memory=&*recorder;}
+            if(publishing){cache->begin_recording();recorder.emplace(memory,&cache->recording);decoder_memory=&*recorder;}
             if(opcode_requested)owned_body.emplace(dexmeguviz::facts::collect_method_with_instructions(source.bytes,facts,current,plan.demand_mask,opcode_body,decoder_memory,work.cancel.requested,work.cancel.context,remaining));
             else if(cache&&cache->method_provider())owned_body.emplace(dexmeguviz::cache::collect_method(cache->method_provider(),source.bytes,facts,current,plan.demand_mask,decoder_memory,work.cancel.requested,work.cancel.context,remaining));
             else owned_body.emplace(dexmeguviz::facts::collect_method(source.bytes,facts,current,plan.demand_mask,decoder_memory,work.cancel.requested,work.cancel.context,remaining));
             body=&*owned_body;
-            if(recording){cache->publish(source,current,plan,*body,cache_graph_scope,inheritance_complete);cache->recording.enabled=false;}
+            if(publishing){cache->publish(source,current,plan,*body,cache_graph_scope,inheritance_complete);cache->recording.enabled=false;}
         }}
         catch(const instructions::DecodeError& failure){
             if(cache&&recorder)cache->discard_recording();
@@ -462,7 +522,7 @@ private:
                 if(row.owner_type>=facts.class_definition_by_type.size())throw query::Error(query::ErrorCode::invalid,"class annotation owner type outside table");
                 const auto class_ordinal=facts.class_definition_by_type[row.owner_type];
                 if(class_ordinal>=facts.class_definitions.size())throw query::Error(query::ErrorCode::invalid,"class annotation owner outside definitions");
-                witness(WitnessKind::class_annotation_flags,node_index,matched);auto& proof_row=proof.back();
+                witness(WitnessKind::class_annotation_flags,node_index,matched);if(!recording)return matched;auto& proof_row=proof.back();
                 proof_row.source_index=source.source_index;proof_row.entity_relation=query::Relation::class_defs;proof_row.entity_ordinal=class_ordinal;proof_row.entity_pc=UINT32_MAX;
                 proof_row.inherited_item=static_cast<uint32_t>(annotation->source);proof_row.inherited_path=annotation->directory;
                 proof_row.inherited_aux=annotation->set;proof_row.inherited_branch=annotation->item;proof_row.inherited_detail=annotation->value_offset;
@@ -538,7 +598,7 @@ private:
         }else if(n.kind==Kind::numeric_bits){
             ensure_body();const query::numeric::Pattern pattern{n.numeric_value,n.minimum,static_cast<query::numeric::Kind>(n.argument)};
             for(const auto& literal:body->numeric_literals){work.charge();if(query::numeric::matches(pattern,literal)){
-                witness(WitnessKind::numeric_literal,index,Truth::yes,literal.pc,literal.opcode);auto& proof_row=proof.back();
+                witness(WitnessKind::numeric_literal,index,Truth::yes,literal.pc,literal.opcode);if(!recording)return Truth::yes;auto& proof_row=proof.back();
                 proof_row.numeric_bits=literal.bits;proof_row.numeric_width=literal.width_bits;proof_row.numeric_kind=static_cast<uint32_t>(literal.kind);return Truth::yes;}}
         }else if(n.kind==Kind::field_access){
             ensure_body();const auto& f=plan.fields[n.symbol];for(const auto& use:body->field_uses){work.charge();++work.progress.profile.field_uses;
@@ -549,6 +609,92 @@ private:
         }else{const auto value=metadata(n,index);witness(WitnessKind::metadata,index,value);return value;}
         witness(body->has_body?WitnessKind::instruction_scope:WitnessKind::no_body,index,Truth::no);return Truth::no;
     }
+};
+// Fused rules mostly start with conditions on the prototype or the owner type.
+// Their outcome is computed once per key by the ordinary evaluator, so one row
+// lookup per key rejects a method for many rules with their exact logical work.
+// Anything not rejected here takes the ordinary path from the beginning.
+class MetadataScreen {
+public:
+    static constexpr size_t max_lanes=32,max_table_bytes=size_t{4}<<20;
+    MetadataScreen(const SourceView& source,size_t lanes,std::pmr::memory_resource* memory):
+        source(source),facts(*source.facts),stride(lanes+2),tables{Table(memory),Table(memory)}{}
+    void add(size_t lane,const query::Plan& plan,Evaluator& evaluator){
+        std::span<const uint32_t> items;
+        if(key(plan,plan.root)!=no_key){items={&plan.root,1};base[lane]=1;}
+        else if(plan.nodes[plan.root].kind==Kind::all){items=plan.nodes[plan.root].children;base[lane]=2;}
+        const uint32_t bit=uint32_t{1}<<lane;size_t at=0;
+        for(unsigned run=0;run<2;++run){
+            while(at<items.size()&&plan.nodes[items[at]].demand_mask)++at;
+            if(at==items.size())break;
+            const auto kind=key(plan,items[at]);if(kind==no_key)break;
+            const auto begin=at;while(at<items.size()&&(plan.nodes[items[at]].demand_mask||key(plan,items[at])==kind))++at;
+            conditions[kind][lane]=items.subspan(begin,at-begin);used[kind]|=bit;screened|=bit;
+            if(!run&&kind==owner_key)owner_first|=bit;
+        }
+        evaluators[lane]=&evaluator;
+    }
+    // The tables are optional: without memory for them every rule runs normally.
+    void prepare(){
+        if(facts.methods.empty()){disable();return;}
+        const std::array<size_t,2> keys{facts.prototypes.size(),facts.types.size()};
+        for(size_t kind=0;kind<2;++kind)if(used[kind]&&keys[kind]>max_table_bytes/sizeof(uint32_t)/stride){disable();return;}
+        try{for(size_t kind=0;kind<2;++kind)if(used[kind])tables[kind].resize(keys[kind]*stride);}
+        catch(const std::bad_alloc&){disable();for(auto& table:tables){table.clear();table.shrink_to_fit();}}
+    }
+    void disable()noexcept{screened=0;}
+    // room holds each rule's remaining work; a rule without enough of it is not
+    // rejected here and fails at its ordinary position.
+    uint32_t reject(uint32_t ordinal,uint32_t live,std::array<uint64_t,max_lanes>& room){
+        live&=screened;if(!live)return 0;
+        const auto& ref=facts.method_refs[facts.methods[ordinal].method_index];
+        const std::array<const uint32_t*,2> rows{row(prototype_key,ref.type,ordinal,live),row(owner_key,ref.owner,ordinal,live)};
+        uint32_t rejected=0;
+        for(auto left=live&rows[0][1]&rows[1][1]&(rows[0][0]|rows[1][0]);left;left&=left-1){
+            const auto lane=static_cast<unsigned>(std::countr_zero(left));const size_t first=(owner_first>>lane)&1u;
+            uint64_t cost=uint64_t{base[lane]}+rows[first][2+lane];if(!((rows[first][0]>>lane)&1u))cost+=rows[1-first][2+lane];
+            if(cost>room[lane])continue;
+            room[lane]-=cost;rejected|=uint32_t{1}<<lane;
+        }
+        return rejected;
+    }
+private:
+    using Table=std::pmr::vector<uint32_t>;
+    static constexpr size_t prototype_key=0,owner_key=1,no_key=2;
+    static size_t key(const query::Plan& plan,uint32_t index){
+        const auto& n=plan.nodes[index];
+        switch(n.kind){
+        case Kind::return_type:case Kind::parameter_count:case Kind::parameter_type:case Kind::prototype:return prototype_key;
+        case Kind::owner:case Kind::superclass:case Kind::interface_type:return owner_key;
+        case Kind::flags_contains:case Kind::flags_exact:case Kind::flags_any:return n.argument==1?owner_key:no_key;
+        case Kind::all:case Kind::any:case Kind::negate:{
+            if(n.demand_mask||n.children.empty())return no_key;
+            const auto kind=key(plan,n.children[0]);for(auto child:n.children)if(key(plan,child)!=kind)return no_key;
+            return kind;
+        }
+        default:return no_key;
+        }
+    }
+    // Row layout: rejecting rules, rules with a usable entry, then work per rule.
+    const uint32_t* row(size_t kind,uint32_t index,uint32_t ordinal,uint32_t live){
+        static constexpr std::array<uint32_t,max_lanes+2> neutral{0,UINT32_MAX};
+        if(tables[kind].empty())return neutral.data();
+        auto* out=tables[kind].data()+size_t{index}*stride;if(out[1])return out;
+        const auto view=entity(source,query::Relation::method_defs,ordinal);
+        for(auto left=live;left;left&=left-1){
+            const auto lane=static_cast<unsigned>(std::countr_zero(left));const uint32_t bit=uint32_t{1}<<lane;
+            if(!(used[kind]&bit)){out[1]|=bit;continue;}
+            try{
+                const auto value=evaluators[lane]->screen(view,conditions[kind][lane]);if(value.work>UINT32_MAX)continue;
+                out[2+lane]=static_cast<uint32_t>(value.work);if(value.rejected)out[0]|=bit;out[1]|=bit;
+            }catch(const query::Error&){} // The ordinary path reports it.
+        }
+        return out;
+    }
+    const SourceView& source;const Facts& facts;size_t stride;std::array<Table,2> tables;
+    std::array<std::array<std::span<const uint32_t>,max_lanes>,2> conditions{};
+    std::array<Evaluator*,max_lanes> evaluators{};std::array<uint32_t,max_lanes> base{};std::array<uint32_t,2> used{};
+    uint32_t screened=0,owner_first=0;
 };
 int compare_text(std::u16string_view a,std::u16string_view b,Work& work){
     const auto length=std::min(a.size(),b.size());for(size_t i=0;i<length;++i){work.charge();if(a[i]!=b[i])return a[i]<b[i]?-1:1;}return a.size()==b.size()?0:a.size()<b.size()?-1:1;
@@ -656,7 +802,7 @@ Result execute(const DatasetView& dataset,const query::Plan& plan,Progress& prog
 bool execute_fused_methods(const DatasetView& dataset,std::span<FusedMethodLane> lanes,FactsCache* shared_facts){
     // This first slice is intentionally limited to the direct v1 enumeration
     // shape. Other plans are left untouched for the scalar executor.
-    if(lanes.empty()||lanes.size()>32||dataset.reverse_target_join)return false;
+    if(lanes.empty()||lanes.size()>MetadataScreen::max_lanes||dataset.reverse_target_join)return false;
     for(const auto& lane:lanes){
         if(!lane.plan||!lane.progress||!lane.result||!lane.memory||lane.error||!lane.result->rows.empty()||
            !lane.result->scope_sources.empty()||!lane.plan->id.starts_with("query:v1:")||
@@ -680,8 +826,7 @@ bool execute_fused_methods(const DatasetView& dataset,std::span<FusedMethodLane>
         bool stopped=false;
         State():work(nullptr,WorkDelete{}),evaluator(nullptr,EvalDelete{}){}
     };
-    std::pmr::vector<State> states(lanes[0].memory);states.reserve(lanes.size());
-    for(size_t i=0;i<lanes.size();++i)states.emplace_back();
+    std::array<State,MetadataScreen::max_lanes> states;
     for(size_t i=0;i<lanes.size();++i){auto& lane=lanes[i];
         try {
             *lane.progress={};auto* storage=lane.memory->allocate(sizeof(Work),alignof(Work));
@@ -693,28 +838,47 @@ bool execute_fused_methods(const DatasetView& dataset,std::span<FusedMethodLane>
             lane.progress->scope_source_count=static_cast<uint32_t>(lane.result->scope_sources.size());
         }catch(...){lane.error=std::current_exception();states[i].stopped=true;}
     }
+    std::array<uint64_t,MetadataScreen::max_lanes> room{};uint32_t visited=0;
     for(const auto& source:dataset.sources){
+        uint32_t shared_demand=0;
+        for(size_t i=0;i<lanes.size();++i)if(!states[i].stopped&&!(lanes[i].plan->demand_mask&~SharedMethodFacts::shareable))shared_demand|=lanes[i].plan->demand_mask;
+        SharedMethodFacts shared_body(shared_demand,lanes[0].memory);
         for(size_t i=0;i<lanes.size();++i)if(!states[i].stopped){
             try {auto* storage=lanes[i].memory->allocate(sizeof(Evaluator),alignof(Evaluator));
-                try{states[i].evaluator=EvalPtr(new(storage) Evaluator(source,*lanes[i].plan,*states[i].work,lanes[i].memory,nullptr,false,shared_facts),EvalDelete{lanes[i].memory});}
+                try{states[i].evaluator=EvalPtr(new(storage) Evaluator(source,*lanes[i].plan,*states[i].work,lanes[i].memory,nullptr,false,shared_facts,nullptr,&shared_body),EvalDelete{lanes[i].memory});}
                 catch(...){lanes[i].memory->deallocate(storage,sizeof(Evaluator),alignof(Evaluator));throw;}}
             catch(...){lanes[i].error=std::current_exception();states[i].stopped=true;}
         }
-        for(uint32_t ordinal=0;ordinal<relation_size(*source.facts,query::Relation::method_defs);++ordinal){
-            bool live=false;
-            for(size_t i=0;i<lanes.size();++i)if(!states[i].stopped){auto& lane=lanes[i];auto& state=states[i];live=true;
+        MetadataScreen screen(source,lanes.size(),lanes[0].memory);uint32_t live=0;
+        for(size_t i=0;i<lanes.size();++i)if(!states[i].stopped){
+            live|=uint32_t{1}<<i;room[i]=lanes[i].plan->max_work-lanes[i].progress->profile.work_units;screen.add(i,*lanes[i].plan,*states[i].evaluator);
+        }
+        screen.prepare();
+        const auto count=relation_size(*source.facts,query::Relation::method_defs);
+        // Rejected rules only spend room; their public counters are settled before
+        // the next ordinary evaluation and at the end of the source.
+        auto settle=[&](size_t i,uint32_t done){lanes[i].progress->profile.work_units=lanes[i].plan->max_work-room[i];lanes[i].progress->visited=visited+done;};
+        for(uint32_t ordinal=0;live&&ordinal<count;++ordinal){
+            shared_body.reset();std::optional<EntityView> view;
+            for(auto left=live&~screen.reject(ordinal,live,room);left;left&=left-1){
+                const auto i=static_cast<size_t>(std::countr_zero(left));auto& lane=lanes[i];auto& state=states[i];
+                struct Update {uint64_t& room;const FusedMethodLane& lane;~Update(){room=lane.plan->max_work-lane.progress->profile.work_units;}} update{room[i],lane};
                 try {
-                    state.work->charge();++lane.progress->visited;const auto match=state.evaluator->run(ordinal);
+                    settle(i,ordinal);
+                    state.work->charge();++lane.progress->visited;if(!view)view.emplace(entity(source,query::Relation::method_defs,ordinal));
+                    const auto match=state.evaluator->run(ordinal,*view);
                     if(match==Truth::unknown)++lane.progress->profile.unknown_rows;
                     if(match!=Truth::yes)continue;
                     ++lane.progress->profile.matches_seen;
-                    if(lane.result->rows.size()==lane.plan->max_results){lane.result->result_limit=true;state.stopped=true;state.evaluator.reset();continue;}
+                    if(lane.result->rows.size()==lane.plan->max_results){lane.result->result_limit=true;state.stopped=true;state.evaluator.reset();live&=~(uint32_t{1}<<i);continue;}
+                    state.evaluator->prove();
                     Candidate candidate(source.source_index,ordinal,lane.memory,query::Relation::method_defs);
                     candidate.witnesses=std::move(state.evaluator->proof);lane.result->rows.push_back(std::move(candidate));
-                }catch(...){lane.error=std::current_exception();state.stopped=true;state.evaluator.reset();}
+                }catch(...){lane.error=std::current_exception();state.stopped=true;state.evaluator.reset();live&=~(uint32_t{1}<<i);}
             }
-            if(!live)break;
         }
+        for(auto left=live;left;left&=left-1)settle(static_cast<size_t>(std::countr_zero(left)),count);
+        visited+=count;
         for(auto& state:states)state.evaluator.reset();
     }
     for(size_t i=0;i<lanes.size();++i)if(!lanes[i].error){auto& lane=lanes[i];

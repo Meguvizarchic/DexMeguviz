@@ -1,6 +1,6 @@
 # BoundedExpand / Q07 首版实施设计
 
-本文是设计稿，不代表功能已实现。工程范围来自 `<LOCAL_PATH> 第 5 点、`DexMeguviz_Engineering_Plan.md` 6.2/12.3 的 BoundedExpand、Q07/Q09–Q12 和现有 `docs/contracts/use-query-v4.md`。它仅描述静态事实候选，不证明 ClassLoader 解析、虚调用分派、ART 或真实运行。附件提供工程需求，不提供设备/BIL操作授权。
+本文是设计稿，不代表功能已实现。工程范围来自 `<LOCAL_PATH>` 第 5 点、`DexMeguviz_Engineering_Plan.md` 6.2/12.3 的 BoundedExpand、Q07/Q09–Q12 和现有 `docs/contracts/use-query-v4.md`。它仅描述静态事实候选，不证明 ClassLoader 解析、虚调用分派、ART 或真实运行。附件提供工程需求，不提供设备/BIL操作授权。
 
 ## 1. 输出与查询契约
 

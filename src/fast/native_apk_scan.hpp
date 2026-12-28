@@ -21,6 +21,15 @@ struct FastFailure : std::runtime_error {
  FastFailure(dmg_status s,uint32_t r,const dmg_error& d):std::runtime_error("fast scan failure"),status(s),rule(r),detail(d){}
 };
 struct Input { std::filesystem::path apk; std::u16string slot; bool allow_no_dex; };
+// max_one_dex_bytes is an upper bound on one entry, not the real largest DEX, so
+// it is not compared with max_inflight_dex_bytes. An entry whose uncompressed
+// size exceeds max_inflight_dex_bytes is rejected with an explicit
+// "DEX entry or source limit" error in the central-directory loop, before any
+// worker starts; the inflight gate additionally rejects such a size instead of
+// waiting forever. max_dex_bytes_per_input and max_dex_bytes are aggregate sums
+// rather than per-entry caps, so max_one_dex_bytes above them only makes the
+// per-entry cap non-binding; the aggregate overflow still fails explicitly.
+// All byte limits remain non-zero and are not process memory bounds.
 struct Limits {
  uint32_t workers=1,max_inputs=1,max_sources_per_input=1,max_sources=1,max_entries_per_input=1;
  uint64_t max_archive_bytes_per_input=0,max_archive_bytes=0,max_dex_bytes_per_input=0,max_dex_bytes=0,max_one_dex_bytes=0;

@@ -29,7 +29,7 @@ python -B bindings/android/tools/run_same_source.py `
 
 ## 已有入口及诚实覆盖
 
-`android_suite_v1.json`列出六个现有Java消费者及四个现有Kotlin消费者的源码、main和精确fixture参数。类内容和Java/Kotlin/keep名单仍由当前 `verify_aar.py`、`jni_classfile.py`决定，不复制早期精确类集合。binder和R8继续保留既有断言。这里只建立可运行的统一编排，不为未覆盖的advanced/expand/precompute行为新增通过声明；完整公开接口、全部故障交错、实际Android/ART和BIL/Hook/UI仍另行验证。
+`android_suite_v1.json`列出14个现有Java消费者及7个现有Kotlin消费者的源码、main和精确fixture参数。类内容和Java/Kotlin/keep名单仍由当前 `verify_aar.py`、`jni_classfile.py`决定，不复制早期精确类集合。binder和R8继续保留既有断言。这里只建立可运行的统一编排，advanced只覆盖清单内的v6图查询、来源范围、继承字段与作业流，不为其余advanced/expand/precompute行为新增通过声明；完整公开接口、全部故障交错、实际Android/ART和BIL/Hook/UI仍另行验证。
 
 工具参数包括 root/JDK/SDK/Gradle cache/CMake/compiler manifest/新out，并可显式覆盖 Gradle home、Android jar、R8 jar、readelf和suite。默认Gradle版本从工程wrapper配置读取，要求缓存中已经安装且唯一；直接启动已安装的CLI主jar，不运行可能下载发行版的wrapper。所有Gradle命令包含 `--offline --no-daemon`，保留依赖锁和验证元数据，不添加依赖，不执行clean、publish、install或设备任务。
 

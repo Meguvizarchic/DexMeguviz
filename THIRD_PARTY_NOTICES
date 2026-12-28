@@ -2,6 +2,12 @@ DexMeguviz production dependencies approved by the user on 2026-10-26:
 miniz 3.1.2, MIT: third_party/miniz/LICENSE and upstream-lock.json.
 SQLite 3.54.1, public-domain library code: third_party/sqlite/UPSTREAM-NOTICE.txt
 and upstream-lock.json. SQLite is optional, disabled by default and desktop-only.
+
+Introduced later, with its dependency approval dated 2026-11-09:
+libdeflate 1.26, MIT: third_party/libdeflate/COPYING and upstream-lock.json;
+decompression-only vendored subset (no compressor, no zlib/gzip wrappers), enabled by
+default, with -DDMG_INFLATE_LIBDEFLATE=OFF as the miniz fallback.
+
 Upstream sources remain unmodified. Pinned archives and extracted file hashes are recorded.
 The C++ standard library and compiler/platform runtimes are supplied by the build toolchain.
 Python standard-library tooling is used for fixture generation and independent verification.

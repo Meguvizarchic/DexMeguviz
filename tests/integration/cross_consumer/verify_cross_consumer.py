@@ -29,7 +29,7 @@ for rel,h in core_sources.items():assert sha(root/rel)==h,rel
 with ZipFile(aar) as archive:assert hashlib.sha256(archive.read('classes.jar')).hexdigest()==sha(jar)
 for rel,h in source_manifest.items():assert sha(root/rel)==h,rel
 for item in compiler:assert sha(Path(item['path']))==item['sha256'],item['path']
-stdlib=next(Path(x['path']) for x in compiler if x['path'].endswith('kotlin-stdlib-2.4.21.jar'));annotations=next(Path(x['path']) for x in compiler if x['path'].endswith('annotations-13.0.jar'))
+stdlib=next(Path(x['path']) for x in compiler if Path(x['path']).match('kotlin-stdlib-[0-9]*.jar'));annotations=next(Path(x['path']) for x in compiler if x['path'].endswith('annotations-13.0.jar'))
 fixture=root/'tests/fixtures/generated/metadata-035.dex';oracle_path=root/'tools/evidence_verifier/verify.py';test=Path(__file__).resolve().parent;cfile=test/'cross_consumer.c';ktest=test/'CrossConsumer.kt';java=a.java_home/'bin/java.exe';cmake=a.cmake.resolve();header=root/'include/dexmeguviz/dexmeguviz.h'
 spec=importlib.util.spec_from_file_location('cross_oracle',oracle_path);oracle=importlib.util.module_from_spec(spec);spec.loader.exec_module(oracle)
 parsed=oracle.parse_dex(fixture);assert [x['name'] for x in parsed['definitions']]==['locate','second']

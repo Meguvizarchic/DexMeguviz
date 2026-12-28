@@ -1,0 +1,1047 @@
+{
+ "recipes": [
+  {
+   "script": "../../bindings/android/tests/jni_host/generate_entity_empty_fixture.py",
+   "arguments": [
+    "--generator",
+    "tests/fixtures/generators/generate_dex.py",
+    "--out",
+    "OUT"
+   ],
+   "outputs": [
+    "../../bindings/android/tests/jni_host/fixtures-entity32/empty-nul.dex"
+   ]
+  },
+  {
+   "script": "generators/archive_fixtures.py",
+   "arguments": [
+    "--dex",
+    "tests/fixtures/generated/minimal.dex",
+    "--out",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/archive/central-extra-zero-tail.apk",
+    "generated/archive/crc-mismatch.apk",
+    "generated/archive/deflated.apk",
+    "generated/archive/descriptor.apk",
+    "generated/archive/directory-offset-overflow.apk",
+    "generated/archive/duplicate-long.zip",
+    "generated/archive/duplicate.apk",
+    "generated/archive/embedded-nul.apk",
+    "generated/archive/empty.zip",
+    "generated/archive/encrypted.apk",
+    "generated/archive/local-extra-nonzero-tail.apk",
+    "generated/archive/local-name-mismatch.apk",
+    "generated/archive/local-zip64.apk",
+    "generated/archive/long-name.zip",
+    "generated/archive/many.apk",
+    "generated/archive/multidex.apk",
+    "generated/archive/size-too-large.apk",
+    "generated/archive/size-too-small.apk",
+    "generated/archive/stored.apk",
+    "generated/archive/truncated.apk",
+    "generated/archive/unsupported-method.apk",
+    "generated/archive/zero-entry.zip",
+    "generated/archive/zip64-descriptor.apk",
+    "generated/archive/zip64-required-field-missing.apk",
+    "generated/archive/zip64-size-overflow.apk",
+    "generated/archive/zip64.apk",
+    "generated/archive/zipalign-after-extra.apk",
+    "generated/archive/zipalign-after-zip64.apk",
+    "generated/archive/zipalign-padding-1.apk",
+    "generated/archive/zipalign-padding-3.apk",
+    "generated/archive/zipalign-padding-7.apk"
+   ]
+  },
+  {
+   "script": "generators/array_data_facts.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/array-data-facts/array-data.dex"
+   ]
+  },
+  {
+   "script": "generators/branch_facts.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/branch-facts/branch-facts.dex"
+   ]
+  },
+  {
+   "script": "generators/composite_v10.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/composite-v10/composite.dex"
+   ]
+  },
+  {
+   "script": "generators/dataflow_invoke_v1.py",
+   "arguments": [
+    "--input",
+    "tests/fixtures/generated/method_facts/method-uses.dex",
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/dataflow-invoke-v1/dataflow-invoke.dex"
+   ]
+  },
+  {
+   "script": "generators/dataflow_v1.py",
+   "arguments": [
+    "--input",
+    "tests/fixtures/generated/branch-facts/branch-facts.dex",
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/dataflow-v1/dataflow-join.dex"
+   ]
+  },
+  {
+   "script": "generators/debug_local_boundary.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/debug-local-boundary.dex"
+   ]
+  },
+  {
+   "script": "generators/definition_catalog.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/definition_catalog/definitions.dex",
+    "generated/definition_catalog/duplicate-class.dex",
+    "generated/definition_catalog/duplicate-field.dex",
+    "generated/definition_catalog/duplicate-interface.dex",
+    "generated/definition_catalog/wrong-field-owner.dex",
+    "generated/definition_catalog/wrong-static-group.dex"
+   ]
+  },
+  {
+   "script": "generators/facts_cases.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/method_facts/invoke-domains-038.dex",
+    "generated/method_facts/method-uses.dex"
+   ]
+  },
+  {
+   "script": "generators/generate_caller_field_relation.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/caller-field-relation-v3/caller-cycle-a.dex",
+    "generated/caller-field-relation-v3/caller-cycle-b.dex",
+    "generated/caller-field-relation-v3/caller-diamond-target.dex",
+    "generated/caller-field-relation-v3/caller-diamond.dex",
+    "generated/caller-field-relation-v3/caller-interface.dex",
+    "generated/caller-field-relation-v3/caller-missing.dex",
+    "generated/caller-field-relation-v3/child-ancestor.dex",
+    "generated/caller-field-relation-v3/child-different-type.dex",
+    "generated/caller-field-relation-v3/child-hide.dex",
+    "generated/caller-field-relation-v3/child-unknown-branch.dex",
+    "generated/caller-field-relation-v3/interface-a.dex",
+    "generated/caller-field-relation-v3/interface-b.dex",
+    "generated/caller-field-relation-v3/interface-caller.dex",
+    "generated/caller-field-relation-v3/interface-common.dex",
+    "generated/caller-field-relation-v3/object-invalid.dex"
+   ]
+  },
+  {
+   "script": "generators/generate_cross_v10.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/cross-capability-v10/child.dex",
+    "generated/cross-capability-v10/contract.dex"
+   ]
+  },
+  {
+   "script": "generators/generate_dex.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/metadata-038.dex",
+    "generated/metadata-039.dex",
+    "generated/metadata-040.dex",
+    "malformed/class-data-interior.dex",
+    "malformed/duplicate-definition.dex",
+    "malformed/method-delta-oob.dex",
+    "malformed/method-name-index-oob.dex",
+    "malformed/mutf-invalid-leading-byte.dex",
+    "malformed/mutf-length-mismatch.dex",
+    "malformed/reverse-endian.dex",
+    "malformed/string-data-interior.dex",
+    "malformed/string-offset-oob.dex",
+    "malformed/truncated-header.dex",
+    "malformed/truncated-tail.dex",
+    "malformed/uleb-overflow.dex",
+    "malformed/version-041.dex"
+   ]
+  },
+  {
+   "script": "generators/generate_field_declaration_q08.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/caller-field-relation-v3/child-self.dex",
+    "generated/field-declaration-q08/child-different-type.dex",
+    "generated/field-declaration-q08/child-interface.dex",
+    "generated/field-declaration-q08/child-invalid-flags.dex",
+    "generated/field-declaration-q08/child-own-static.dex",
+    "generated/field-declaration-q08/child-own.dex",
+    "generated/field-declaration-q08/child.dex",
+    "generated/field-declaration-q08/interface-bad.dex",
+    "generated/field-declaration-q08/interface-empty.dex",
+    "generated/field-declaration-q08/interface.dex",
+    "generated/field-declaration-q08/object.dex",
+    "generated/field-declaration-q08/parent-cycle.dex",
+    "generated/field-declaration-q08/parent-static.dex",
+    "generated/field-declaration-q08/parent.dex"
+   ]
+  },
+  {
+   "script": "generators/generate_graph_dex.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/expand/amb-a.dex",
+    "generated/expand/amb-b1.dex",
+    "generated/expand/amb-b2.dex",
+    "generated/expand/amb-c1.dex",
+    "generated/expand/amb-c2.dex",
+    "generated/expand/amb-overload.dex",
+    "generated/expand/cycle-a.dex",
+    "generated/expand/cycle-b.dex",
+    "generated/expand/diamond-a.dex",
+    "generated/expand/diamond-b.dex",
+    "generated/expand/diamond-c.dex",
+    "generated/expand/diamond-d.dex",
+    "generated/graph/amb-a.dex",
+    "generated/graph/amb-b1.dex",
+    "generated/graph/amb-b2.dex",
+    "generated/graph/amb-c1.dex",
+    "generated/graph/amb-c2.dex",
+    "generated/graph/amb-overload.dex",
+    "generated/graph/cycle-a.dex",
+    "generated/graph/cycle-b.dex",
+    "generated/graph/diamond-a.dex",
+    "generated/graph/diamond-b.dex",
+    "generated/graph/diamond-c.dex",
+    "generated/graph/diamond-d.dex"
+   ]
+  },
+  {
+   "script": "generators/generate_inherited.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/inherited/alt.dex",
+    "generated/inherited/base-a.dex",
+    "generated/inherited/base-b.dex",
+    "generated/inherited/base-cycle.dex",
+    "generated/inherited/child.dex",
+    "generated/inherited/root.dex"
+   ]
+  },
+  {
+   "script": "generators/generate_inherited_edges.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/inherited-edges-v2/base-collision.dex",
+    "generated/inherited-edges-v2/child-clear.dex",
+    "generated/inherited-edges-v2/child-interface.dex",
+    "generated/inherited-edges-v2/child-private.dex"
+   ]
+  },
+  {
+   "script": "generators/generate_inherited_use.py",
+   "arguments": [
+    "--input",
+    "tests/fixtures/generated/use_relations/two-invokes.dex",
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/inherited-use/local-target.dex"
+   ]
+  },
+  {
+   "script": "generators/generate_interface_use.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/interface-use/child-use.dex"
+   ]
+  },
+  {
+   "script": "generators/generate_interface_v11.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/interface-v11/left-alt.dex",
+    "generated/interface-v11/top-alt.dex"
+   ]
+  },
+  {
+   "script": "generators/generate_interface_v8.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/cross-capability-v10/object.dex",
+    "generated/interface-v11/annotation.dex",
+    "generated/interface-v11/bad-instance.dex",
+    "generated/interface-v11/bad-nofinal.dex",
+    "generated/interface-v11/bad-protected.dex",
+    "generated/interface-v11/bad-type.dex",
+    "generated/interface-v11/base.dex",
+    "generated/interface-v11/child-bad.dex",
+    "generated/interface-v11/child-cycle.dex",
+    "generated/interface-v11/child.dex",
+    "generated/interface-v11/cycle.dex",
+    "generated/interface-v11/cycle2.dex",
+    "generated/interface-v11/left.dex",
+    "generated/interface-v11/right.dex",
+    "generated/interface-v11/root.dex",
+    "generated/interface-v11/top.dex",
+    "generated/interface-v8-v4/annotation.dex",
+    "generated/interface-v8-v4/bad-instance.dex",
+    "generated/interface-v8-v4/bad-nofinal.dex",
+    "generated/interface-v8-v4/bad-protected.dex",
+    "generated/interface-v8-v4/bad-type.dex",
+    "generated/interface-v8-v4/base.dex",
+    "generated/interface-v8-v4/child-bad.dex",
+    "generated/interface-v8-v4/child-cycle.dex",
+    "generated/interface-v8-v4/child.dex",
+    "generated/interface-v8-v4/cycle.dex",
+    "generated/interface-v8-v4/cycle2.dex",
+    "generated/interface-v8-v4/left.dex",
+    "generated/interface-v8-v4/right.dex",
+    "generated/interface-v8-v4/root.dex",
+    "generated/interface-v8-v4/top.dex"
+   ]
+  },
+  {
+   "script": "generators/generate_jni_utf16.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/jni-utf16/supplementary-names.dex"
+   ]
+  },
+  {
+   "script": "generators/generate_q03.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/q03/q03-domains.dex"
+   ]
+  },
+  {
+   "script": "generators/generate_q04.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/q04/q04.dex"
+   ]
+  },
+  {
+   "script": "generators/generate_q06.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/q06/q06.dex"
+   ]
+  },
+  {
+   "script": "generators/generate_q08.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/q08/q08.dex"
+   ]
+  },
+  {
+   "script": "generators/generate_q08_caller_join.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/caller-field-relation-v3/caller-external.dex",
+    "generated/caller-field-relation-v3/child-target.dex",
+    "generated/caller-field-relation-v3/object.dex",
+    "generated/caller-field-relation-v3/parent-target.dex",
+    "generated/q08-caller-join-v2/caller-a.dex",
+    "generated/q08-caller-join-v2/caller-b.dex",
+    "generated/q08-caller-join-v2/caller-no-body.dex",
+    "generated/q08-caller-join-v2/child-interface.dex",
+    "generated/q08-caller-join-v2/child.dex",
+    "generated/q08-caller-join-v2/interface.dex",
+    "generated/q08-caller-join-v2/object.dex",
+    "generated/q08-caller-join-v2/parent-static.dex",
+    "generated/q08-caller-join-v2/parent.dex"
+   ]
+  },
+  {
+   "script": "generators/generate_q09_stream.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/q09-stream/definitions.dex",
+    "generated/q09-stream/duplicate-class.dex",
+    "generated/q09-stream/duplicate-field.dex",
+    "generated/q09-stream/duplicate-interface.dex",
+    "generated/q09-stream/wrong-field-owner.dex",
+    "generated/q09-stream/wrong-static-group.dex"
+   ]
+  },
+  {
+   "script": "generators/generate_q10.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/q10/q10-33.dex"
+   ]
+  },
+  {
+   "script": "generators/generate_q11.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/q11/early.dex",
+    "generated/q11/late.dex"
+   ]
+  },
+  {
+   "script": "generators/generate_unicode.py",
+   "arguments": [
+    "--generator",
+    "tests/fixtures/generators/generate_dex.py",
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/unicode/lone-high.dex",
+    "generated/unicode/lone-low.dex",
+    "generated/unicode/mixed-unpaired.dex"
+   ]
+  },
+  {
+   "script": "generators/invoke_scan_overloads.py",
+   "arguments": [
+    "--builder",
+    "tests/fixtures/generators/reverse_fixture_base.py",
+    "--out",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/invoke-scan/overloads.dex"
+   ]
+  },
+  {
+   "script": "generators/invoke_scan_supplementary.py",
+   "arguments": [
+    "--builder",
+    "tests/fixtures/generators/reverse_fixture_base.py",
+    "--out",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/invoke-scan-supplementary/supplementary.dex"
+   ]
+  },
+  {
+   "script": "generators/metadata_extended.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/extended/catch-all-address-oob.dex",
+    "generated/extended/class-topology.dex",
+    "generated/extended/code-count-high.dex",
+    "generated/extended/code-count-low.dex",
+    "generated/extended/code-interior.dex",
+    "generated/extended/empty-code.dex",
+    "generated/extended/handler-address-oob.dex",
+    "generated/extended/handler-interior.dex",
+    "generated/extended/handlers-count-zero.dex",
+    "generated/extended/incoming-mismatch.dex",
+    "generated/extended/interface-topology.dex",
+    "generated/extended/registers-too-small.dex",
+    "generated/extended/shared-items.dex",
+    "generated/extended/try-range-oob.dex",
+    "generated/extended/type-list-count-high.dex",
+    "generated/extended/type-list-count-low.dex",
+    "generated/extended/type-list-interior.dex"
+   ]
+  },
+  {
+   "script": "generators/method_constants.py",
+   "arguments": [
+    "--input",
+    "tests/fixtures/generated/method_facts/invoke-domains-038.dex",
+    "--out",
+    "OUT",
+    "--builder",
+    "tests/fixtures/generators/method_ref_classification.py"
+   ],
+   "outputs": [
+    "generated/method-constants/bad-handle-two.dex",
+    "generated/method-constants/bad-handle.dex",
+    "generated/method-constants/bad-register-two.dex",
+    "generated/method-constants/bad-register.dex",
+    "generated/method-constants/bad-type-two.dex",
+    "generated/method-constants/bad-type.dex",
+    "generated/method-constants/good-039.dex",
+    "generated/method-constants/good-040.dex",
+    "generated/method-constants/late-opcode.dex",
+    "generated/method-constants/nonzero-039.dex",
+    "generated/method-constants/old-038.dex"
+   ]
+  },
+  {
+   "script": "generators/method_ref_classification.py",
+   "arguments": [
+    "--out",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/method-ref-classification/definition-with-return.dex",
+    "generated/method-ref-classification/empty-code-invalid.dex",
+    "generated/method-ref-classification/reference.dex"
+   ]
+  },
+  {
+   "script": "generators/multisource_fixtures.py",
+   "arguments": [
+    "--base-root",
+    ".",
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/metadata-035.dex",
+    "generated/metadata-037.dex",
+    "generated/minimal.dex",
+    "generated/multisource/bad-crc.apk",
+    "generated/multisource/classes01-only.apk",
+    "generated/multisource/classes1-only.apk",
+    "generated/multisource/duplicate-entry.apk",
+    "generated/multisource/noncanonical-with-canonical.apk",
+    "generated/multisource/one-corrupt-dex.apk",
+    "generated/multisource/raw-a-copy.dex",
+    "generated/multisource/raw-a.dex",
+    "generated/multisource/raw-b.dex",
+    "generated/multisource/resource-only.apk",
+    "generated/multisource/reverse-deflate.apk",
+    "generated/multisource/reverse-stored.apk"
+   ]
+  },
+  {
+   "script": "generators/numeric_facts.py",
+   "arguments": [
+    "--input",
+    "tests/fixtures/generated/method_facts/method-uses.dex",
+    "--expected",
+    "tests/fixtures/generated/method_facts/expected.json",
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/numeric/numeric.dex"
+   ]
+  },
+  {
+   "script": "generators/query_ir_cases.py",
+   "arguments": [
+    "--source",
+    "tests/fixtures/generated/minimal.dex",
+    "--out",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/query-ir/late-better.dex"
+   ]
+  },
+  {
+   "script": "generators/reverse_field_external.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/reverse-field-external/field-external.dex"
+   ]
+  },
+  {
+   "script": "generators/reverse_index_many.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/reverse-index-many.dex"
+   ]
+  },
+  {
+   "script": "generators/reverse_join_fixtures.py",
+   "arguments": [
+    "--out",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/reverse-join-multi-caller.dex",
+    "generated/reverse-join-poly-two-proto.dex"
+   ]
+  },
+  {
+   "script": "generators/reverse_string_bounds.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/reverse-string-bounds/corrupt-right-4097.dex",
+    "generated/reverse-string-bounds/left-4096.dex",
+    "generated/reverse-string-bounds/left-4097.dex",
+    "generated/reverse-string-bounds/right-4096.dex",
+    "generated/reverse-string-bounds/right-4097.dex"
+   ]
+  },
+  {
+   "script": "generators/string_boundary_fixtures.py",
+   "arguments": [
+    "--out",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/sql-unicode33-bound/endnul.dex",
+    "generated/sql-unicode33-bound/feff.dex",
+    "generated/sql-unicode33-bound/fffe.dex",
+    "generated/sql-unicode33-bound/high.dex",
+    "generated/sql-unicode33-bound/long.dex",
+    "generated/sql-unicode33-bound/low.dex"
+   ]
+  },
+  {
+   "script": "generators/switch_facts.py",
+   "arguments": [
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/switch-facts/switch-facts.dex"
+   ]
+  },
+  {
+   "script": "generators/target_symbol_utf16.py",
+   "arguments": [
+    "--source",
+    "tests/fixtures/generated/use_relations/string-normal-jumbo.dex",
+    "--out",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/target-symbol-utf16/nul-high-d800.dex",
+    "generated/target-symbol-utf16/nul-high-d801.dex"
+   ]
+  },
+  {
+   "script": "generators/unique_one_utf16.py",
+   "arguments": [
+    "--source",
+    "tests/fixtures/generated/use_relations/string-normal-jumbo.dex",
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/unique-one-v12/string-utf16-v12.dex"
+   ]
+  },
+  {
+   "script": "generators/use_relations.py",
+   "arguments": [
+    "--source",
+    "tests/fixtures/generated/method_facts/method-uses.dex",
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/use_relations/field-read-write.dex",
+    "generated/use_relations/string-normal-jumbo.dex",
+    "generated/use_relations/two-invokes.dex",
+    "generated/use_relations/valid-then-corrupt.dex"
+   ]
+  },
+  {
+   "script": "generators/use_stream_v9.py",
+   "arguments": [
+    "--source",
+    "tests/fixtures/generated/method_facts/method-uses.dex",
+    "--expected",
+    "tests/fixtures/generated/method_facts/expected.json",
+    "--output",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/use-stream-v9/later-corrupt.dex",
+    "generated/use-stream-v9/two-methods.dex"
+   ]
+  },
+  {
+   "script": "symbol-text-v1/generate.py",
+   "arguments": [
+    "--generator",
+    "tests/fixtures/generators/generate_dex.py",
+    "--out",
+    "OUT"
+   ],
+   "outputs": [
+    "symbol-text-v1/empty.dex"
+   ]
+  }
+ ],
+ "fixtures": {
+  "../../bindings/android/tests/jni_host/fixtures-entity32/empty-nul.dex": "2b2736d4e9feb01f7c7a8d5e70633fe8f72cdf92b18d294367f6f6068d059016",
+  "generated/archive/central-extra-zero-tail.apk": "79ac1e22496ee52e1582f281f7c5e86bc37fe31c774e66808f8550981c85a041",
+  "generated/archive/crc-mismatch.apk": "2e29a29b91ac720de5970ce582b289ecf8f0c828679fdd91d57a8afce8f733ba",
+  "generated/archive/deflated.apk": "936a7f2fcba3e4a2b85985f0512756d839f6d85a3db07b716146bcb3ba1652a0",
+  "generated/archive/descriptor.apk": "d162ab03a48069e1e348c04154680088cf626b1b97e91565360c273ab227ede6",
+  "generated/archive/directory-offset-overflow.apk": "08a338c871deaa97a544ada0f0866e67412175c68fd3b1875f82aa8980e2c18c",
+  "generated/archive/duplicate-long.zip": "2697769b578ad05063caed0e89020a6c498b30014b2c468c6de8a6f938b37eff",
+  "generated/archive/duplicate.apk": "99d878babd08cf204360577b0af7258d1ec91505187ff16db1290c6bc7640e6f",
+  "generated/archive/embedded-nul.apk": "4a507a62e73c9243fea5b13097daed0b4c309334313dbd17e6e1ae36b9806e69",
+  "generated/archive/empty.zip": "8739c76e681f900923b900c9df0ef75cf421d39cabb54650c4b9ad19b6a76d85",
+  "generated/archive/encrypted.apk": "8424455ab8a2ac69ce6c6c964d24f7bb7eba76bf10926637b9ae25baa393e200",
+  "generated/archive/local-extra-nonzero-tail.apk": "dd70e7170ce987eef5f8e7b2fb56ddd3e7e427f168ff54819567e0f82a446268",
+  "generated/archive/local-name-mismatch.apk": "940caa94408ced74a2d0e2212fbf39028a0494e79cad8c84b3e3c1d21c52386a",
+  "generated/archive/local-zip64.apk": "30bed330dbcf87b8d43f1d30fc08a6338a87dae730a0c106017c20bb843ba4fb",
+  "generated/archive/long-name.zip": "4947576571ccc299672dcf2d3c7065a42a691494fdeef8e20d2d79a52cce53c0",
+  "generated/archive/many.apk": "be6988fb4d6515ffaeb718e84e0a7565c43b1eab0a17c8de42dd9d8ed1947cab",
+  "generated/archive/multidex.apk": "d62cee9741c30b1dcf7c5090826c17c5386a6f8a24eb7c7234682958f30fbcac",
+  "generated/archive/size-too-large.apk": "c5902a3e0ebb9fe42c635fd0819607e67829a3ad0f670573e1261629f1077ab2",
+  "generated/archive/size-too-small.apk": "2fab31e473e851db22367c4c0a27cebb7dd1f0e12260fca8380fe3129bc5bae3",
+  "generated/archive/stored.apk": "efa0ba9202a7ac290ec958749e649b8dfad31a448ef9c2ed618f07c25e9c712b",
+  "generated/archive/truncated.apk": "b915ddece05bc20452045092473767fc9d1a9de5bcc6e39ca388f7ffb0a88987",
+  "generated/archive/unsupported-method.apk": "b6bd89491c6c8e64af97ec9162fcfd00968989ee814cd67429ce67e54190bd49",
+  "generated/archive/zero-entry.zip": "4c461b4ddbb72a75cf25b439babf2ea5f674af683854962f327dd7b67ec53ce6",
+  "generated/archive/zip64-descriptor.apk": "116bd08fad5dd057322ff5ac22c1597e0f9991e1988eb5bd655f6794e5d9c05e",
+  "generated/archive/zip64-required-field-missing.apk": "2cd770a64aaa17c66db613714879a44a1c037b108b870ec6292ca53447899d72",
+  "generated/archive/zip64-size-overflow.apk": "70b2feb16888d28499465e9fd46b75760df5e4f7a3799e471c85ddb85e1e8852",
+  "generated/archive/zip64.apk": "be3f7c5b244d705024529978762f33f06ae5782add2e18e140803e73615802df",
+  "generated/archive/zipalign-after-extra.apk": "8ab7095e31ea201bad0688d985de7de39b1baaec4d7d7e9df581c5bb8459dcf9",
+  "generated/archive/zipalign-after-zip64.apk": "b61736e07fbc70834f47daa3f2fa644cc980489759590ad8e0c96050abdfc185",
+  "generated/archive/zipalign-padding-1.apk": "cae3c1e0a87b08a20db27492114f5ca585a9ec99df636db32897661522ce425c",
+  "generated/archive/zipalign-padding-3.apk": "058485e6368dc2e79984eed900abfe333e9d7e1e9599f5c97151e9cbb8858d8b",
+  "generated/archive/zipalign-padding-7.apk": "05cb25490dc385effd9fcf71babb6bb495c09b5f22fb3e468caf925a8bdc08bd",
+  "generated/array-data-facts/array-data.dex": "3fa9edce6b40beee5ccb89befc54d0369e94cec1b969103932e29a6afbe977cd",
+  "generated/branch-facts/branch-facts.dex": "87c9340db46e00cad9573951d6e39ccdb1514993adc6d10626e22890e41f5cf1",
+  "generated/caller-field-relation-v3/caller-cycle-a.dex": "e2669a949312bb6babe0f60aa2632a3528f4c806a6acdcbe1b02ec54f6d874e4",
+  "generated/caller-field-relation-v3/caller-cycle-b.dex": "9c6403b90e2559285511821d6941019b397372da6d49ffc8ec487f6c7f1f0444",
+  "generated/caller-field-relation-v3/caller-diamond-target.dex": "181e44aaf9a7632ab04c601476e96a4e902d79a6bdbe92ec4b24795291b93d07",
+  "generated/caller-field-relation-v3/caller-diamond.dex": "6d40ca5e9ffa406ab8eeb5c828d439a409444f5d49aef19765001d9a17ea4d1a",
+  "generated/caller-field-relation-v3/caller-external.dex": "a2ccb2747d58c292e89fa7c291f0f23cd3e613871ffcc33c73864f8c98908071",
+  "generated/caller-field-relation-v3/caller-interface.dex": "ec5fd018cfb417267065fa754c02f35adac45db89bf5b4e56677ea6891e88ad5",
+  "generated/caller-field-relation-v3/caller-missing.dex": "1c20051a3a25ba6c98a8daca8ae14f2152fa7ae8b7f03dd9b13c2d4c825cb75e",
+  "generated/caller-field-relation-v3/child-ancestor.dex": "3c46bc6eaea9bb71985941bd63530080df1fbcc2fcdd6eab83ca9c0816dba52c",
+  "generated/caller-field-relation-v3/child-different-type.dex": "8792c393aa2d46a5f035d76d5edff0578ace769bb12bdd1cb70d8dada6b453bf",
+  "generated/caller-field-relation-v3/child-hide.dex": "2e5617fa97dca1d25c5f85f370f063bab49ebd6ace4dc7b46ca959aad42465df",
+  "generated/caller-field-relation-v3/child-self.dex": "54cf0a5f17c85b613496f7bc1d01c9ddfd0f4283a1d6121b4747e0cdac8dc84c",
+  "generated/caller-field-relation-v3/child-target.dex": "8321d5d037845162b66de0e96787fe422c8e235d455646c633968d3cd772419c",
+  "generated/caller-field-relation-v3/child-unknown-branch.dex": "a67392ab4e8e8a502529aebff18556cf629d93aab0ce28a73db46e0d8aa9f898",
+  "generated/caller-field-relation-v3/interface-a.dex": "eda9e40876f522bf3d4d8308dec5d6da87a10fe9e879cf1aed7dc4b1f3e9ad7e",
+  "generated/caller-field-relation-v3/interface-b.dex": "ef3260682aa37c7aa33d9ecedb7393ec42d0c3b45c76d16b735bfb83f7d37d77",
+  "generated/caller-field-relation-v3/interface-caller.dex": "1b592ea452a39184727f1e690092b6fbe89b57c4968741d1acd234f67be06c3e",
+  "generated/caller-field-relation-v3/interface-common.dex": "b090ec4701783b89721d096ffd49ff17aad54768222a085c716b1d1de7f0d438",
+  "generated/caller-field-relation-v3/object-invalid.dex": "4ba11faadbf2045e7e758cac25901eefb301f97096ec101ddf9c9f683d968f66",
+  "generated/caller-field-relation-v3/object.dex": "4825a91a5f5fcfc0b88faa781971c58b979bffac2714a884e2f8138e0acae21c",
+  "generated/caller-field-relation-v3/parent-target.dex": "764490b2053c8253723f929a65a3408dd889b1af0e084843beba5c23a8a206b1",
+  "generated/composite-v10/composite.dex": "ae071f078b042f7455c69c7044bed82209faff9bdb5c807bd9088da458ac3d63",
+  "generated/cross-capability-v10/child.dex": "50df04d1cef8cea702be31e57d89dde37e7cca7a4f5ccce9816b3b771538a631",
+  "generated/cross-capability-v10/contract.dex": "bae0456d8f8011ba74ead803f5c6d819f5de0e789539c3efd1f4ca19e6c46e5b",
+  "generated/cross-capability-v10/object.dex": "8a3a3177fe1e1c608f695a47453f40adeb6e4e56a55631483d1074facae91512",
+  "generated/dataflow-invoke-v1/dataflow-invoke.dex": "82ae898c0887a6dd40915d5e6db307d83e88238edcf03f2caa3c9d23a0ed4c6a",
+  "generated/dataflow-v1/dataflow-join.dex": "2b6c84cfaa0dd491128b9a87ff10d10db60ccf07bc365821fdce6fc0725c1931",
+  "generated/debug-local-boundary.dex": "72ae48c940cb0ec87e860f9c0a328ce2ae3263e8110d7e47dc4f938516fa03ee",
+  "generated/definition_catalog/definitions.dex": "e1059582b6c893690880403d00f6b5be8dfceb7be282793e2117bdf15b14e77a",
+  "generated/definition_catalog/duplicate-class.dex": "5013c355c911db46c1e3a402ea2255b5a40ce806f03264e85f3a3baa5f4c1fc7",
+  "generated/definition_catalog/duplicate-field.dex": "b45f7cf15bce5db0acdab551d04bf14864b8ef95772873520e58840e4095b8ac",
+  "generated/definition_catalog/duplicate-interface.dex": "0601eaaf5e606ee0d51373609efab4c1f42b3cb78231c51772be491a2f7e4228",
+  "generated/definition_catalog/wrong-field-owner.dex": "ad6219229a908b70d484d9ec3ccf46151c5e9c6e5b9c0fcb89d09bdd3d5c089a",
+  "generated/definition_catalog/wrong-static-group.dex": "1de6f0b4669681044999b673eaf1ad8a52028104bdac4d4c75e40f7a4520be79",
+  "generated/expand/amb-a.dex": "10d0ea04da45c7c021ba902ce90ea8f24415d44fd396916088ed55dc6518213b",
+  "generated/expand/amb-b1.dex": "c811692d62f01e48bb23d83edb7c642501be7d7e6f1c7bceb6abacb80558371f",
+  "generated/expand/amb-b2.dex": "c605e9132c416a210acc409890c6003ac3228e7b03553397834c057f170e45a4",
+  "generated/expand/amb-c1.dex": "97a56d6392561486cf27ce7270362cc1b23b8481468c5a2e1522bb03808dd8b6",
+  "generated/expand/amb-c2.dex": "9e132bb4c1ab74db8a6802c0ed364adc534e32982adbb0c68071a6fbb211bee9",
+  "generated/expand/amb-overload.dex": "c0fab422a2f5706321bf77eab534c0da353705a3e260663a0829be23f09d7d0e",
+  "generated/expand/cycle-a.dex": "79d75f4435aa890de3e3942615b8be80b09836b55d85d5ad29fafd70fdc584df",
+  "generated/expand/cycle-b.dex": "005f5ccea3544eb6c2759a3ab0bff5e20df12efac7c28536173cf09f5f2921be",
+  "generated/expand/diamond-a.dex": "1da956c8aed19f47711c1a5d2e8e885d98769872b57cd78ffd134a103e8f609a",
+  "generated/expand/diamond-b.dex": "71f26ad76c71a7ffa3cce7a6d4649bf85c70874cbd6daa4313fc3e09d9726f79",
+  "generated/expand/diamond-c.dex": "319ceb42ae8d25077d8991147dcbdda6add577868c8df9951a545f356dde1975",
+  "generated/expand/diamond-d.dex": "11f93469220a30a85519c6b48d3a2b2f8f11b54ddadb4ce26a0b8402a33b04c0",
+  "generated/extended/catch-all-address-oob.dex": "4dec08ac6f96bddc656dd19cf2b649815a07ea7f65d52eb9413505bef0854ad2",
+  "generated/extended/class-topology.dex": "226ed79409bba6162f7547247328241035cfa5f8733f164b81c6af42d748257c",
+  "generated/extended/code-count-high.dex": "51215e15fde82e8b2030b2679b83d869780dbfc19a890b8faed0211bfc059079",
+  "generated/extended/code-count-low.dex": "b3efb91480a3a5210e69cbae1deeadec3c6aa1c36a35abe066d8ebe072b812dc",
+  "generated/extended/code-interior.dex": "ebede9fc46d82616fd69d467393de8989a60922162c5aa22e286bc8f08efbf1f",
+  "generated/extended/empty-code.dex": "6201e92b21fcb1effd5a24c5fca0f5e2fda48ccd25d96bc4bc7e00385515de68",
+  "generated/extended/handler-address-oob.dex": "a098938e3b1206d0ed9c944a47a64eea8c2bcc032115d46f0550e0d89446ac29",
+  "generated/extended/handler-interior.dex": "c500ebe9a0a565c524dcc0424dd63cdbde57f5b7bbbfbeec46c068bb2c1ea752",
+  "generated/extended/handlers-count-zero.dex": "cf9953b721d8a4a98d2437e6a36ea476528fa31eb3cc7d53599b5073dd21d506",
+  "generated/extended/incoming-mismatch.dex": "0cbe05526be37940bfd467a8049d9b92babb321c0d7afc853101e3a6d3476440",
+  "generated/extended/interface-topology.dex": "136637c271f2cd7e5ed708d4376ee88894d6548c3c787b95cbcafaae6558e014",
+  "generated/extended/registers-too-small.dex": "826c3427d9b7deafc94498093b5b94134618e51d612bf6fd9ed4960e42259e97",
+  "generated/extended/shared-items.dex": "135c62685a5265e10388353873bbd41d18ffd0ac871329d42eb46eefd9f34734",
+  "generated/extended/try-range-oob.dex": "4898e2db28030c1b9a572a204fb053303f1426a6bb84d57b18b6545b1e7702d6",
+  "generated/extended/type-list-count-high.dex": "6e6aa1c375c1b7a9744c5fc8d8652acad56ee7d76e037c46ba030cdc4bb44e35",
+  "generated/extended/type-list-count-low.dex": "34de4479366ee4a9a08ea264928e5ca7e1225805acce9b6d93b239896aebfe5f",
+  "generated/extended/type-list-interior.dex": "72ad88b646cee7f08347006fc0a3ee6c6ba9fa0c7cd9a8cc7d07c4a6953337fc",
+  "generated/field-declaration-q08/child-different-type.dex": "5825451df1c864fce7f4daa73312b19622e53c3f7b577c4c09b57a2a2321ab9d",
+  "generated/field-declaration-q08/child-interface.dex": "713fd536e8584e57fdcf433d8382eafdb139445f99ef11c94c10b9bf7c4b3251",
+  "generated/field-declaration-q08/child-invalid-flags.dex": "ee79711f13fb7593c5937f1144d81cdfa3935a1fc8750fca89e9743e31099445",
+  "generated/field-declaration-q08/child-own-static.dex": "00eef7948b4d5272e6575fe8c10c4676adabcd27b40f333266d9b397985f0019",
+  "generated/field-declaration-q08/child-own.dex": "54cf0a5f17c85b613496f7bc1d01c9ddfd0f4283a1d6121b4747e0cdac8dc84c",
+  "generated/field-declaration-q08/child.dex": "8e9f9487fc73899c49573adc5aeaee1cb7175b68e9166ded45bf3214fcae137b",
+  "generated/field-declaration-q08/interface-bad.dex": "afb6366784eb0a635074a7f8d98e03c88b2a3799e912af15655526c0990eb43b",
+  "generated/field-declaration-q08/interface-empty.dex": "8b7cfdb2a642590546166dab25014e96d3421a37126feb531e0a9d468014de37",
+  "generated/field-declaration-q08/interface.dex": "9db8f9ef67d56dbe252e11de375b07e73c6b3a3d3122c33b1905f233974ec528",
+  "generated/field-declaration-q08/object.dex": "a536177d1c752cf9bde498d2cb348401ff3035ebf6d5aec9dcb45cf225b8f920",
+  "generated/field-declaration-q08/parent-cycle.dex": "f6cf6f91badbe41f132a68f5e672a5037e8a1f6c870048973004b65ac1c3444f",
+  "generated/field-declaration-q08/parent-static.dex": "770a926da4196242d1be8a7e078c5ba7164bd3f46fde7dc1a4fb939ed72dfa7f",
+  "generated/field-declaration-q08/parent.dex": "14060995de68f20b9cab97ae45a72ffe689aa5beef80632b5fc1ed17ce161331",
+  "generated/graph/amb-a.dex": "10d0ea04da45c7c021ba902ce90ea8f24415d44fd396916088ed55dc6518213b",
+  "generated/graph/amb-b1.dex": "c811692d62f01e48bb23d83edb7c642501be7d7e6f1c7bceb6abacb80558371f",
+  "generated/graph/amb-b2.dex": "c605e9132c416a210acc409890c6003ac3228e7b03553397834c057f170e45a4",
+  "generated/graph/amb-c1.dex": "97a56d6392561486cf27ce7270362cc1b23b8481468c5a2e1522bb03808dd8b6",
+  "generated/graph/amb-c2.dex": "9e132bb4c1ab74db8a6802c0ed364adc534e32982adbb0c68071a6fbb211bee9",
+  "generated/graph/amb-overload.dex": "c0fab422a2f5706321bf77eab534c0da353705a3e260663a0829be23f09d7d0e",
+  "generated/graph/cycle-a.dex": "79d75f4435aa890de3e3942615b8be80b09836b55d85d5ad29fafd70fdc584df",
+  "generated/graph/cycle-b.dex": "005f5ccea3544eb6c2759a3ab0bff5e20df12efac7c28536173cf09f5f2921be",
+  "generated/graph/diamond-a.dex": "1da956c8aed19f47711c1a5d2e8e885d98769872b57cd78ffd134a103e8f609a",
+  "generated/graph/diamond-b.dex": "71f26ad76c71a7ffa3cce7a6d4649bf85c70874cbd6daa4313fc3e09d9726f79",
+  "generated/graph/diamond-c.dex": "319ceb42ae8d25077d8991147dcbdda6add577868c8df9951a545f356dde1975",
+  "generated/graph/diamond-d.dex": "11f93469220a30a85519c6b48d3a2b2f8f11b54ddadb4ce26a0b8402a33b04c0",
+  "generated/inherited-edges-v2/base-collision.dex": "719f2b15c6784e327ab742c71195c66d406d35e8c8760dafabdb9248ec9588ba",
+  "generated/inherited-edges-v2/child-clear.dex": "b5c5225a0cbf1880773cab5b223c65486de480c4b7756282a3a63467f131f181",
+  "generated/inherited-edges-v2/child-interface.dex": "51fde985de6097dded9b2f3bd7a53714b7cd26478f1e36acba7c4e4bc158ccf0",
+  "generated/inherited-edges-v2/child-private.dex": "5ef45741353cdfef6d94402b430202a9779da5d33b72f9b8b3263785ed88b847",
+  "generated/inherited-use/local-target.dex": "ef33098510d9768bd17f2ace28d77138235b499d1f5f84907f814c1a6fe0d7fb",
+  "generated/inherited/alt.dex": "b457ec32d06a7aed209d9aa628a1c9cefce823adcbc215af714a489c038f728b",
+  "generated/inherited/base-a.dex": "1487c9475fa8d4d45841f6ca9a1b925a909c1e00db3e17d1195590d0e5358ebe",
+  "generated/inherited/base-b.dex": "824121d4c85831d3262bc85787b7269aa6cc773889905037139374b53b60edf3",
+  "generated/inherited/base-cycle.dex": "3e222af7de21a82eae58a54310872b2e484f3dc8e19da9e6b7e6cae8cb9a1462",
+  "generated/inherited/child.dex": "b7aea3ef203a3ab20ea6b98477208aaa41844568ecf416db082c9a10c580d889",
+  "generated/inherited/root.dex": "7857fd32d6fa71d9b974b3a8e7a449a41c883dbb923236886bdeefe8b961a6d5",
+  "generated/interface-use/child-use.dex": "48da5437d5cdd764b3fc80e455f5a2ef2f488af768ad3155cd78c9efa58402e7",
+  "generated/interface-v11/annotation.dex": "691541c741550af1bc486fac3fa9fc3c323db034f5938f9846e5ebf3a7b733e4",
+  "generated/interface-v11/bad-instance.dex": "d05269b11f91e19a4c8c21e97c2e8abe33ffbd43b731201efc368d5d49b0f99c",
+  "generated/interface-v11/bad-nofinal.dex": "e6f3c500b9c3f164442caa67bb7028ccc98881892c30a5c7d875fe5c7c700a51",
+  "generated/interface-v11/bad-protected.dex": "eb1d093cc35b56429ae541db2f891524b49e86e8ba1e86579836344b5636c980",
+  "generated/interface-v11/bad-type.dex": "8c48db72b5b20c1665170f5c9f6b38f0abd84cf9efb27be171d74991b3962d4f",
+  "generated/interface-v11/base.dex": "cdd6f3fdcbe2b4f79f53591f62255e80d8891c35a94b16e4656903c8b05941a8",
+  "generated/interface-v11/child-bad.dex": "6bb168b35e7952bb6493f58e3c4dcd0a389da6023a0e19f1c6c2f28691b405dd",
+  "generated/interface-v11/child-cycle.dex": "25abb38567b4b3c28284f7aa9ed0f03639937e8aca3c08b0e2b058f81f7cd930",
+  "generated/interface-v11/child.dex": "d28ba4f24ee08c8541d89250b44e534b98284163fac3c4d1a7c879ff908cf341",
+  "generated/interface-v11/cycle.dex": "7fa9dc35bba7689ab4bc9e6ad221a3c155a8497c84e203dc534e37be7337b70b",
+  "generated/interface-v11/cycle2.dex": "280ea4bb59ea1df81fa363df518a872839407907497e04bf6521d5efd6509e06",
+  "generated/interface-v11/left-alt.dex": "4c0f36d80187c1c5e25630e05df67f364b78ab78ceef73d6cec31c83de2d15b4",
+  "generated/interface-v11/left.dex": "a8eb1905b9d054497f7e792c3eb33b262df18ccd5b309120bf17f0895ef8afa3",
+  "generated/interface-v11/right.dex": "0071d6d7fd129bcc1a9cd61eef21bdec104e434c37fe42058b07f1e1f8c53b04",
+  "generated/interface-v11/root.dex": "8a3a3177fe1e1c608f695a47453f40adeb6e4e56a55631483d1074facae91512",
+  "generated/interface-v11/top-alt.dex": "091d35e4f5f75b236bfce203bb21b429503f0832e1823af21060d00775e9b9cc",
+  "generated/interface-v11/top.dex": "19d5d0c7e421d793d06e01f0ffd8db77180eb970a1c58d8de60ef95b9847aa4d",
+  "generated/interface-v8-v4/annotation.dex": "691541c741550af1bc486fac3fa9fc3c323db034f5938f9846e5ebf3a7b733e4",
+  "generated/interface-v8-v4/bad-instance.dex": "d05269b11f91e19a4c8c21e97c2e8abe33ffbd43b731201efc368d5d49b0f99c",
+  "generated/interface-v8-v4/bad-nofinal.dex": "e6f3c500b9c3f164442caa67bb7028ccc98881892c30a5c7d875fe5c7c700a51",
+  "generated/interface-v8-v4/bad-protected.dex": "eb1d093cc35b56429ae541db2f891524b49e86e8ba1e86579836344b5636c980",
+  "generated/interface-v8-v4/bad-type.dex": "8c48db72b5b20c1665170f5c9f6b38f0abd84cf9efb27be171d74991b3962d4f",
+  "generated/interface-v8-v4/base.dex": "cdd6f3fdcbe2b4f79f53591f62255e80d8891c35a94b16e4656903c8b05941a8",
+  "generated/interface-v8-v4/child-bad.dex": "6bb168b35e7952bb6493f58e3c4dcd0a389da6023a0e19f1c6c2f28691b405dd",
+  "generated/interface-v8-v4/child-cycle.dex": "25abb38567b4b3c28284f7aa9ed0f03639937e8aca3c08b0e2b058f81f7cd930",
+  "generated/interface-v8-v4/child.dex": "d28ba4f24ee08c8541d89250b44e534b98284163fac3c4d1a7c879ff908cf341",
+  "generated/interface-v8-v4/cycle.dex": "7fa9dc35bba7689ab4bc9e6ad221a3c155a8497c84e203dc534e37be7337b70b",
+  "generated/interface-v8-v4/cycle2.dex": "280ea4bb59ea1df81fa363df518a872839407907497e04bf6521d5efd6509e06",
+  "generated/interface-v8-v4/left.dex": "a8eb1905b9d054497f7e792c3eb33b262df18ccd5b309120bf17f0895ef8afa3",
+  "generated/interface-v8-v4/right.dex": "0071d6d7fd129bcc1a9cd61eef21bdec104e434c37fe42058b07f1e1f8c53b04",
+  "generated/interface-v8-v4/root.dex": "8a3a3177fe1e1c608f695a47453f40adeb6e4e56a55631483d1074facae91512",
+  "generated/interface-v8-v4/top.dex": "19d5d0c7e421d793d06e01f0ffd8db77180eb970a1c58d8de60ef95b9847aa4d",
+  "generated/invoke-scan-supplementary/supplementary.dex": "0e0fa1c063e1c4cf98123ba318d06686ae66714a3335ed283815ccf0c2972a0a",
+  "generated/invoke-scan/overloads.dex": "73bf0ac154e3a00bca62c9b3762b6c2aaf2e90d193f731ca384665032d1855a2",
+  "generated/jni-utf16/supplementary-names.dex": "d9eac2a91992305eb36bc7fdfde2ad65299ea564a96dbd055c11ad3437c4b575",
+  "generated/metadata-035.dex": "dd0e9527dda007481637b6b43393a8239635e85fa006b452092dcc064c3e456f",
+  "generated/metadata-037.dex": "f0598ae1758ace8b1345d01bdb1ac237d271d431b1f633b6b65fc7835ceb9543",
+  "generated/metadata-038.dex": "a104df71a0078adbd0b6589e99e517ff01f0345c2dfbd3eea1310039dbeb4cc7",
+  "generated/metadata-039.dex": "a4e6867b6691bb272d25fd62bed193b06317d347dec94f381dc584b75feeb7ba",
+  "generated/metadata-040.dex": "ba670ff08a87906ba2ca5528fd96b4dcc3c99ca314d070757d2ab12705a6c1cf",
+  "generated/method-constants/bad-handle-two.dex": "c26fa7e52649efe0e45cce018dd2bbcdfa88328e7f838134d213c5c689d7bb71",
+  "generated/method-constants/bad-handle.dex": "ca586dd0012c561302a9057f56c8312f8f0af055d61807d4b98d736de64b5ee1",
+  "generated/method-constants/bad-register-two.dex": "f8234b892f74ca8c81e826f7fb29358f54561450cb7c60b97c8c883f4a91aa02",
+  "generated/method-constants/bad-register.dex": "53c389ed1675768912d652868867c77c5ed5928f48850df3e745af45b8a75e56",
+  "generated/method-constants/bad-type-two.dex": "bae002fbce4eaf9f19859b4ce01cd326f91292f2bf8ec8324db5fa76479e6077",
+  "generated/method-constants/bad-type.dex": "3249c9c2ed7d9c40fa727c4b2cae7d3cefeb2cf80ad60862eb4d531f99056a98",
+  "generated/method-constants/good-039.dex": "34b3f7c4f5887b81d481ab6f3f733f70876ae904956ae9c35bea081ff385a305",
+  "generated/method-constants/good-040.dex": "26578bea7bdc02d0a3b2458be2cbdfdd878c239769db105302035decd27be8bd",
+  "generated/method-constants/late-opcode.dex": "3f606266a03196d83dc315ca3051cec7b938ef28c329f752c30e24056ffccd91",
+  "generated/method-constants/nonzero-039.dex": "bec62291ee45b1d0b4d866449a3b96235e144eb2553f3eb28a0b50c3dcff2e3b",
+  "generated/method-constants/old-038.dex": "3752c5cc6cf1750ec92c1188c74db626be3c4905e79db5342594094c4f4f2133",
+  "generated/method-ref-classification/definition-with-return.dex": "6664840b40612b0ec5bf826daad8103e49532e0b747565576f96a03507593410",
+  "generated/method-ref-classification/empty-code-invalid.dex": "e013b5c67a6451f7f483a176e411186c2080e210ebc9523137bb7b797776f7d4",
+  "generated/method-ref-classification/reference.dex": "e18df81896407575136375bc6fda4691c7a9b008b3fc04e8f665f0a27041b953",
+  "generated/method_facts/invoke-domains-038.dex": "ecf85d163c87d58f065335f0d932442be48b91b5efa3858e319a1c1cdf7313b0",
+  "generated/method_facts/method-uses.dex": "8262d2b338e54a7965111b4cec1ef9e628ada9795ad2f6a555d717a2ba9546bc",
+  "generated/minimal.dex": "dd0e9527dda007481637b6b43393a8239635e85fa006b452092dcc064c3e456f",
+  "generated/multisource/bad-crc.apk": "b149caaeaea408321afabe6f9651acbf67795a150d442cf5fada27ee5f805b6f",
+  "generated/multisource/classes01-only.apk": "bd0300257d9f128c79421c62d96c63851987bd13e5e0e5c3e03c9c5c808d0e8f",
+  "generated/multisource/classes1-only.apk": "e8e56d02bfd02926d1f28a3d879b49ee74c11a044a6271ef080a7e61d5a2c03d",
+  "generated/multisource/duplicate-entry.apk": "5221d260b3513f749dd79008ae1d88a54162fc8f8b63918cad959b3c2a500702",
+  "generated/multisource/noncanonical-with-canonical.apk": "ca9a3be543a98f23c8604954aad08aaadb9c5da304178b9f5492caf848576029",
+  "generated/multisource/one-corrupt-dex.apk": "6001483cd848e329bfc3c4518cf6d9028eafc32907ad38ee17e9e314c0a356b9",
+  "generated/multisource/raw-a-copy.dex": "dd0e9527dda007481637b6b43393a8239635e85fa006b452092dcc064c3e456f",
+  "generated/multisource/raw-a.dex": "dd0e9527dda007481637b6b43393a8239635e85fa006b452092dcc064c3e456f",
+  "generated/multisource/raw-b.dex": "f0598ae1758ace8b1345d01bdb1ac237d271d431b1f633b6b65fc7835ceb9543",
+  "generated/multisource/resource-only.apk": "cc40a323a644bdb171431693957b9fae5fb7d202ba5148e165bc723fb76052be",
+  "generated/multisource/reverse-deflate.apk": "9f642f00cdbf46949079c417755846bb03a2843b118b35d1c1eba4b4d83d8662",
+  "generated/multisource/reverse-stored.apk": "7700016d146fccea06af2a3e1ada7ce7a80b18d85dbbcd6f76a3fc60ad9350c2",
+  "generated/numeric/numeric.dex": "45493d9c18a659507a1929467be3420bba23e408f906641d253da59d73c92699",
+  "generated/q03/q03-domains.dex": "ea6e44ec68dfbb6c68a88171c5c64b77dca38b73bfdf0cc1b820d4d1e5ccb062",
+  "generated/q04/q04.dex": "5d7d17c93289fe3d644560edd32070790e9fb1796e9a883b4188bb877e0593f4",
+  "generated/q06/q06.dex": "d0641987a3ba58396dbf2ece5608b6979bcea46ed12a3d8edcd353fc82dec6e7",
+  "generated/q08-caller-join-v2/caller-a.dex": "a2ccb2747d58c292e89fa7c291f0f23cd3e613871ffcc33c73864f8c98908071",
+  "generated/q08-caller-join-v2/caller-b.dex": "ce1e46918ac84d4981822e5a9c16004b5e1580a9d1bb986e2101c930a5810d8d",
+  "generated/q08-caller-join-v2/caller-no-body.dex": "4cb73a8bd16d149ecab3e2296260d75c9bb10ae8f976f66ee23cc505cbeaa2f3",
+  "generated/q08-caller-join-v2/child-interface.dex": "5332fef7be4378da0dbbe00f2969a4a532ba7eeabaa210ed15e1f5f99cabc7e8",
+  "generated/q08-caller-join-v2/child.dex": "8321d5d037845162b66de0e96787fe422c8e235d455646c633968d3cd772419c",
+  "generated/q08-caller-join-v2/interface.dex": "b9f1e9985b8eb5464fe8f2ac83bfda56dbaaa42d69d4f6e3f98acbe107a668b5",
+  "generated/q08-caller-join-v2/object.dex": "4825a91a5f5fcfc0b88faa781971c58b979bffac2714a884e2f8138e0acae21c",
+  "generated/q08-caller-join-v2/parent-static.dex": "fd32f1316f1ab11b046afe61943c82ca3a85c4a96fb6fc6e51e84cf5727fb787",
+  "generated/q08-caller-join-v2/parent.dex": "764490b2053c8253723f929a65a3408dd889b1af0e084843beba5c23a8a206b1",
+  "generated/q08/q08.dex": "83bca6b796f3e343b84b29ddef6949dade9b8c66c2807b6bb89f15b03981e8a8",
+  "generated/q09-stream/definitions.dex": "6419a7b0b6f792efbd43fc53d8d991d7b5b2b1fad971de0f9a47509e124d9413",
+  "generated/q09-stream/duplicate-class.dex": "f65b2ca0018f49e6520283270a33266ea5ed684c99b27600a7478be0a12b9492",
+  "generated/q09-stream/duplicate-field.dex": "c8d3fa09f9bca2bca6f9d1fe4d2532eba82d211e0a2ae766e9e5eda932c5456b",
+  "generated/q09-stream/duplicate-interface.dex": "de3bb938f22ae740c465bfbde4feff9ea426dbe1d70cb58a4fbcb86f6cb5522f",
+  "generated/q09-stream/wrong-field-owner.dex": "53165c5e1691d5877a3e2b8ab7549f46735405295c146f22d18e7844dec3c15e",
+  "generated/q09-stream/wrong-static-group.dex": "3e7dff95caea54d0d48c29f68ebf2c747d2b290cf1b2781ff236f51d76fb8d52",
+  "generated/q10/q10-33.dex": "5781e8d4723a2f051d187929072357b8507d7bad0ecc30c9c9e244e2a0ebf0b8",
+  "generated/q11/early.dex": "2c842eaddb4f7b505acfad875c433b24ac4b415df19c760893a83d9284c909fe",
+  "generated/q11/late.dex": "d169c51725b9520a685f878e344af1a3e09c5a4b0b447ec2c731054e14e1baa2",
+  "generated/query-ir/late-better.dex": "43897a26eac20c8c0b44af308ff77b7b956e2a66f8907d15c0fde23470921cda",
+  "generated/reverse-field-external/field-external.dex": "558afd65b954074a9b1f15e039910876a83901b01fe47d8893e1f59b51ca5010",
+  "generated/reverse-index-many.dex": "a207b35cf995e4c5c35e0482823c5fca33232558e3ffd4cd6cb6ff6332c4175f",
+  "generated/reverse-join-multi-caller.dex": "7efdabe3a1183bb2d4bc502de793d006fc2420ee87fc45d91b6165230dd8a14d",
+  "generated/reverse-join-poly-two-proto.dex": "0cf1add7e8f573531f158d9df1083ca32d338bb7b2cdad356aca873e82336f32",
+  "generated/reverse-string-bounds/corrupt-right-4097.dex": "8085b90437620a6f56032597d2ea2b94d7a5a0cbf002a68a283c33f182b25c11",
+  "generated/reverse-string-bounds/left-4096.dex": "c87d2b33ff66660975b78f21246abce00ec52ae6bb200e6ebc6420024dd0f15c",
+  "generated/reverse-string-bounds/left-4097.dex": "a249fedd838f2717932f73b3905a80d24cb66ff7fbf5a2b900e3e126441e84a0",
+  "generated/reverse-string-bounds/right-4096.dex": "1d7d25005887a722619c3a34a97b95190da8cba6210cc7f99157740beccec7a4",
+  "generated/reverse-string-bounds/right-4097.dex": "31d2b2abc6bdbe51f3f11f14cc233c10acfbf70b1490bec811c1928eae4aab24",
+  "generated/sql-unicode33-bound/endnul.dex": "b5e684d9617d4a9f517323d45afe765e530badfff559accc06e2f7ce0673e562",
+  "generated/sql-unicode33-bound/feff.dex": "9d453f1aa48768f46fa0f21eaee5444da3d8b2e870ebd53c43766506ffdd1f85",
+  "generated/sql-unicode33-bound/fffe.dex": "bbd954db3ac77b7c5782834dcc1fbd033d4ccc377291f5cb9599098f6b1b51fa",
+  "generated/sql-unicode33-bound/high.dex": "de6d68547560eb64aef7c4c42b203c5f1eb3882dc3704b8716e6601981ab2212",
+  "generated/sql-unicode33-bound/long.dex": "a5b2529dc71d714efe181a811388b8393b6f62a52a526757a2ca358ba4dce364",
+  "generated/sql-unicode33-bound/low.dex": "1b59c075d9b1a2a173a4e0dd2407c018e2d62efdfa953dcceab7ccecf9b66ed2",
+  "generated/switch-facts/switch-facts.dex": "c99e0594c79d5309533b4071286d6cf4b8a6a9edd01c70376546ff04a7ec3d38",
+  "generated/target-symbol-utf16/nul-high-d800.dex": "20b71ba9dba5f265ca8f2a847ce007d3bd153b004f3faf21aadef72eb4396530",
+  "generated/target-symbol-utf16/nul-high-d801.dex": "7c1c5ac05f0234cf7aecd04c1b1b90df6550f0fdab9221cb1c9c9b252b65a193",
+  "generated/unicode/lone-high.dex": "899e41549066618ec3e22e39d82c1aa05d0c8425803cf71eb6cd4c20a3c4fc53",
+  "generated/unicode/lone-low.dex": "f71f969b8f96b9a9dbc158088fd579fe96e4d7cdb0d24cf3a12dfb92fe8d1ab7",
+  "generated/unicode/mixed-unpaired.dex": "72d11067710b37251f62b5d065656f47161e2a93597bade43562643b3d94bbe3",
+  "generated/unique-one-v12/string-utf16-v12.dex": "67e58385794f6bc1f8fe56a30bbcb4a4eb973e26b4e6449a52ed0c671668292a",
+  "generated/use-stream-v9/later-corrupt.dex": "9c86f51bfa689764b9d38e984e6c0ef80cf49122e8a209010477ccf2226b66f6",
+  "generated/use-stream-v9/two-methods.dex": "cb9020777da008d67b856862068a7a23fd6483b599a18ead5f01a3b94ecde00b",
+  "generated/use_relations/field-read-write.dex": "7558a8945c3a87f727de782d885c687539d839e460497f6d2e86c2a7c7f46e8d",
+  "generated/use_relations/string-normal-jumbo.dex": "65373dc14bb0b19b3fb4ae8fd236e83befbfee4b69b74e3a8d4a8b7db2637c04",
+  "generated/use_relations/two-invokes.dex": "04656bbfe03c8b04e6f77d29b8cae8e7e06f18a038f85300658f8c691435648b",
+  "generated/use_relations/valid-then-corrupt.dex": "4e0661d233cfc3eaf32aff66e615a1cacba822e768c3c3b4559f0f0abfc2c2be",
+  "malformed/class-data-interior.dex": "bb3b984c45652592954ecfe93a69fa4fd03697d288122e55a345c3191378dfe8",
+  "malformed/duplicate-definition.dex": "1fd6bfd8c466ff80478e13375159c8ee0df8be19fe94f5b12f8821d2492613c2",
+  "malformed/method-delta-oob.dex": "e4bd30038e154b442c6f09541bdc6739acb1779884ad952be947aaef8765e132",
+  "malformed/method-name-index-oob.dex": "b29ee7abf9404921ca09cf12f105ec7608ec33d78a1a42a71a514f9333dfedc3",
+  "malformed/mutf-invalid-leading-byte.dex": "e06be05f3b0a3888d98da1c0086b7c090c5f32b8c4caa9a4ecf3aeada0c22195",
+  "malformed/mutf-length-mismatch.dex": "bd44a1a7ce3fd05a3878a77ad35a47606c6c8321888cd776bacc584df95a6982",
+  "malformed/reverse-endian.dex": "30bcaf9a2bcb42cfd9fb62a58e4baaa5b9703dd684eb32b449a22ada974ec500",
+  "malformed/string-data-interior.dex": "c95c0f6a3cbc42280d3b8e39e708af23a9c422cb66fc77aecfca9482496b4dfb",
+  "malformed/string-offset-oob.dex": "ee2963fc6354c86e4abe741e4dfc5a497f6ada66f859e1c091ea8546df23cf12",
+  "malformed/truncated-header.dex": "5776229ef074fef9cb50fffed33e84c45a6dda4210a540179bc4330ccf0ce93d",
+  "malformed/truncated-tail.dex": "b3f90b4ba9a267d2ca6f8132d953b4dbbdfd0611b774b2c372ad40e7cccdfd65",
+  "malformed/uleb-overflow.dex": "f4b4659013e7c9e34ec73c1b5c78fc1bddc6897db2872014253e3629b5c34b44",
+  "malformed/version-041.dex": "471fbe134b24fb5a61dcf0fe41103c4e3fd91ac6a49bd126ac8c04224e9dd471",
+  "symbol-text-v1/empty.dex": "2b37e5b3cff5a9bcc3deaed3f13bf0fcdfba5ffa377436998f7d8e7650e5a1c8"
+ },
+ "unavailable": [
+  "annotation_flags/inner-flags.dex",
+  "annotations-general/classes.dex",
+  "class_annotation_string/a.dex",
+  "class_annotation_string/b.dex",
+  "generated/caller-field-relation-v3/interface-a-bad-super.dex",
+  "generated/code-padding/d8-minimal.dex",
+  "generated/code-padding/d8-odd-1.dex",
+  "generated/code-padding/d8-odd-3.dex",
+  "generated/graph-cache/unknown.dex",
+  "method_batch/many.dex",
+  "method_type/method-type.dex",
+  "type_uses/array-type-uses.dex",
+  "type_uses/type-uses.dex"
+ ]
+}

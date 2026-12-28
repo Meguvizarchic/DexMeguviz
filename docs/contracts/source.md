@@ -20,6 +20,12 @@ LocalRefId 是 LogicalDexId + table kind + index；ReferenceId 再加入 occurre
 
 `dmg_snapshot_open_borrowed`要求不可变lease与成对retain/release callback；callback必须线程安全且不得抛异常。借用区独立计入borrowed_bytes，Result/Batch保持Source直到最后释放。`dmg_snapshot_open_fd`始终复制指定范围并保持原FD位置；Windows用ReOpenFile独立句柄，POSIX用dup+pread。两者均不把复制升级为准确revision，expected_sha256仍单独验证。不提供mmap快路径；APK与多来源使用新增SourceSet入口。
 
+## APK 内多个 DEX 的并行准备
+
+APK 入口解压各 DEX，以及随后的摘要与 metadata 解析，都最多由 4 个线程完成（含调用线程，且不超过处理器数与 DEX 数）；线程在打开函数返回前全部结束，只有一个 DEX 时不建线程，建线程失败只减少并行度。来源顺序、各级 ID 与计数同逐个处理一致；多个 DEX 有错时报告顺序最靠前的一个。
+
+并行使多份解压与解析临时内存同时存在，`peak_owned_bytes` 可能高于逐个处理。预算不足时，从最靠前的失败项起释放并行结果并逐个重做，因此逐个处理能打开的预算，并行也能打开；反之，各 DEX 峰值错开时，略低于逐个处理所需的预算也可能成功，调用者不应依赖这一边界。摘要与解析阶段的系统分配失败直接返回 OutOfMemory，不重试；解压阶段的任何失败都从该条目起逐个重做，结果与错误由逐个处理决定，其中分配失败仍报 BudgetExceeded。线程栈不计入 managed-bytes 预算。
+
 ## 限制与验证范围
 
 输入先检查调用者 source byte limit 和固定 16 MiB 上限再复制。Reader 另限 header/map 总项数各 1,000,000、展开列表累计 1,000,000、encoded-value 嵌套最多 1024 层、单字符串 1,048,576 UTF-16 单元、累计文本 16,777,216 单元。系统分配失败返回 OutOfMemory。

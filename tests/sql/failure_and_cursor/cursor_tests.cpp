@@ -113,9 +113,11 @@ int main(int argc,char** argv){try {
     std::unique_ptr<SqlCommittedCursor> empty;CHECK(b->query_cursor_scoped("SELECT 1 WHERE 0",std::nullopt,5,1024,60000,empty)==SQLITE_OK);
     CHECK(empty->next(1,1024,page)==SQLITE_OK && page.final_page && page.result.rows.empty() && page.first_row==0);
     CHECK(empty->next(1,1024,page)==SQLITE_DONE);
+    std::unique_ptr<SqlCommittedCursor> blob;CHECK(b->query_cursor_scoped("SELECT zeroblob(2)",std::nullopt,5,1024,60000,blob)==SQLITE_OK);
+    CHECK(blob->next(1,1024,page)==SQLITE_OK && page.final_page && page.result.rows==SqlRows({{{SqlValue::Kind::blob,0,std::string(2,0)}}}));
     // No cursor is published for a late unsupported value or row budget failure.
     std::unique_ptr<SqlCommittedCursor> failed;
-    CHECK(b->query_cursor_scoped("SELECT 1 UNION ALL SELECT zeroblob(2)",std::nullopt,5,1024,60000,failed)==SQLITE_MISMATCH && !failed);
+    CHECK(b->query_cursor_scoped("SELECT 1 UNION ALL SELECT 2.5",std::nullopt,5,1024,60000,failed)==SQLITE_MISMATCH && !failed);
     CHECK(b->query_cursor_scoped("SELECT 1 UNION ALL SELECT 2",std::nullopt,1,1024,60000,failed)==SQLITE_TOOBIG && !failed);
     CHECK(b->query_cursor_scoped("SELECT 1",std::nullopt,1,1024,0,failed)==SQLITE_MISUSE && !failed);
     CancelAfter late{0,3};CHECK(b->query_cursor_scoped("SELECT 1 UNION ALL SELECT 2",std::nullopt,5,1024,60000,failed,10000,{CancelAfter::requested,&late})==SQLITE_INTERRUPT && !failed && late.checks==3);
@@ -201,7 +203,7 @@ int main(int argc,char** argv){try {
     test_cursor_expire(*qc);CHECK(qc->next(1,1024,page)==SQLITE_ABORT);
     CHECK(quota->cursor_quota_stats(stats)==SQLITE_OK&&stats.live_cursors==0&&stats.retained_bytes==0);
     std::unique_ptr<SqlCommittedCursor> failed_quota;
-    CHECK(quota->query_cursor_scoped("SELECT zeroblob(2)",std::nullopt,8,1024,60000,failed_quota)==SQLITE_MISMATCH&&!failed_quota);
+    CHECK(quota->query_cursor_scoped("SELECT 2.5",std::nullopt,8,1024,60000,failed_quota)==SQLITE_MISMATCH&&!failed_quota);
     CHECK(quota->cursor_quota_stats(stats)==SQLITE_OK&&stats.live_cursors==0&&stats.retained_bytes==0);
     CancelAfter early_quota{0,1};CHECK(quota->query_cursor_scoped("SELECT 1",std::nullopt,8,1024,60000,failed_quota,10000,{CancelAfter::requested,&early_quota})==SQLITE_INTERRUPT&&!failed_quota);
     CHECK(quota->cursor_quota_stats(stats)==SQLITE_OK&&stats.live_cursors==0&&stats.retained_bytes==0);
@@ -225,7 +227,7 @@ int main(int argc,char** argv){try {
     CHECK(dex_cursor->next(16,2048,page)==SQLITE_OK&&page.final_page&&page.result.rows==ordinary_dex&&page.result.source_count==2);
     dex_cursor.reset();CHECK(dex_quota->cursor_quota_stats(stats)==SQLITE_OK&&stats.live_cursors==0&&stats.retained_bytes==0);CHECK(dex_quota->close()==SQLITE_OK);
     std::unique_ptr<SqlSession> late_quota;CHECK(SqlSession::open_scoped(two,late_quota)==SQLITE_OK);
-    CHECK(late_quota->query_cursor_scoped("SELECT zeroblob(2)",std::nullopt,8,1024,60000,failed_quota)==SQLITE_MISMATCH);
+    CHECK(late_quota->query_cursor_scoped("SELECT 2.5",std::nullopt,8,1024,60000,failed_quota)==SQLITE_MISMATCH);
     CHECK(late_quota->configure_cursor_quota(1,1024)==SQLITE_MISUSE);CHECK(late_quota->close()==SQLITE_OK);
     CHECK(b->close()==SQLITE_OK);
     std::cout<<"PASS committed SQL cursor, strict failures, scoped identity and bounded pages\n";return 0;

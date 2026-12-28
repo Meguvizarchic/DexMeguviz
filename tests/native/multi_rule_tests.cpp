@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 using namespace dexmeguviz;
@@ -283,6 +284,126 @@ int main(int argc,char** argv){try{
  // Corrupt method body must not be cached as an empty/complete result.
  auto bad=bytes;uint32_t ordinal=0;while(metadata.methods[ordinal].name!=u"uses")++ordinal;bad[metadata.methods[ordinal].code_offset+16]=0x73;
  auto bad_metadata=read_metadata(bad);std::array<reference::SourceView,1> corrupt_sources{{{0,0,&bad_metadata,bad}}};const reference::DatasetView corrupt{corrupt_sources,std::span(slots).first(1),true};compare(exact,contains,corrupt);
+ // Fused lanes share one checked decode and one entity view per method. Every
+ // lane must still match an independent scalar run field by field.
+ {
+  query::Plan plans[]={
+   compile(R"({"schema_version":1,"relation":"method_defs","where":{"using_strings":{"all":["used-string"]}}})"),
+   compile(R"({"schema_version":1,"relation":"method_defs","where":{"using_strings":{"any":[{"op":"contains","value":"string"}]}}})"),
+   compile(R"({"schema_version":1,"relation":"method_defs","where":{"using_strings":{"all":["absent-from-pool"]}}})"),
+   compile(R"({"schema_version":1,"relation":"method_defs","where":{"invokes":{"all":[{"name":"sink"}]}}})"),
+   compile(R"({"schema_version":1,"relation":"method_defs","where":{"field_access":{"any":[{"name":"counter","access":"read"}]}}})"),
+   compile(R"({"schema_version":1,"relation":"method_defs","where":{"not":{"invokes":{"all":[{"name":"sink"}]}}}})"),
+   compile(R"({"schema_version":1,"relation":"method_defs","where":{"name":"uses","using_strings":{"all":["used-string"]},"invokes":{"all":[{"name":"sink"}]}}})"),
+   compile(R"({"schema_version":1,"relation":"method_defs","where":{"name":"uses"}})"),
+   compile(R"({"schema_version":1,"relation":"method_defs","max_results":1,"where":{"using_strings":{"all":["used-string"]}}})"),
+   compile(R"({"schema_version":1,"relation":"method_defs","where":{"using_strings":{"all":[{"op":"contains","value":"used"}]}}})"),
+   compile(R"({"schema_version":1,"relation":"method_defs","where":{"using_strings":{"all":["used-string"]}}})")};
+  // One lane demands facts that charge extra decoder work and one malformed
+  // lane demands none; neither may consume the shared decode.
+  plans[9].demand_mask|=instructions::Demand::array_data;plans[10].demand_mask=0;
+  std::vector<const query::Plan*> shareable,mixed;for(auto& plan:plans){mixed.push_back(&plan);if(&plan<&plans[9])shareable.push_back(&plan);}
+  auto fused=[&](const std::vector<const query::Plan*>& set,const reference::DatasetView& dataset,std::span<std::byte> cache,uint64_t cache_work){
+   std::vector<Memory> scalar_memory(set.size()),fused_memory(set.size());Memory scalar_coord,fused_coord;
+   std::vector<std::string> ids;for(size_t i=0;i<set.size();++i)ids.push_back("lane"+std::to_string(i));
+   std::vector<planner::Rule> scalar,lanes;for(size_t i=0;i<set.size();++i){scalar.push_back({ids[i],set[i],&scalar_memory[i],{}});lanes.push_back({ids[i],set[i],&fused_memory[i],{},true});}
+   reference::SharedFactsProfile shared;
+   {auto expected=planner::execute(dataset,scalar,&scalar_coord,{},0);auto actual=planner::execute(dataset,lanes,&fused_coord,cache,cache_work,true);
+    CHECK(actual.fused_methods_used&&expected.rules.size()==set.size()&&actual.rules.size()==set.size());
+    for(size_t i=0;i<set.size();++i)same(expected.rules[i],actual.rules[i]);
+    shared=actual.shared;}
+   for(size_t i=0;i<set.size();++i)CHECK(scalar_memory[i].used==0&&fused_memory[i].used==0);
+   CHECK(scalar_coord.used==0&&fused_coord.used==0);++cases;return shared;
+  };
+  const auto definitions=metadata.methods.size()*data.sources.size();
+  CHECK(fused(shareable,data,cache_bytes,1000000).physical_collects<=definitions);
+  std::vector<const query::Plan*> reversed(mixed.rbegin(),mixed.rend());
+  const reference::DatasetView partial{sources,slots,false};
+  for(const auto* set:{&mixed,&reversed})for(const auto& dataset:{data,partial})for(size_t available:{size_t(0),size_t(1),size_t(512),cache_bytes.size()})
+   fused(*set,dataset,std::span(cache_bytes).first(available),1000000);
+  // Every logical budget boundary, with the limited lane first and last.
+  for(auto& plan:plans){const auto original=plan.max_work;
+   for(uint64_t limit=1;limit<=160;++limit){plan.max_work=limit;fused(mixed,data,{},0);fused(reversed,data,cache_bytes,1000000);}
+   plan.max_work=original;}
+  // One damaged byte at a time across the body of uses.
+  uint32_t target=0;while(metadata.methods[target].name!=u"uses")++target;
+  const auto code=metadata.methods[target].code_offset;unsigned damaged=0;
+  for(uint32_t offset=0;offset<32;++offset)for(uint8_t value:{uint8_t(0),uint8_t(0x3e),uint8_t(0x73),uint8_t(0xff)}){
+   auto broken=bytes;broken[code+offset]=value;std::optional<Facts> broken_metadata;
+   try{broken_metadata.emplace(read_metadata(broken));}catch(const ReadError&){continue;}
+   std::array<reference::SourceView,2> broken_sources{{{0,0,&*broken_metadata,broken},{1,1,&metadata,bytes}}};
+   fused(mixed,{broken_sources,slots,true},cache_bytes,1000000);++damaged;
+  }
+  CHECK(damaged>0);
+  // Conditions keyed by prototype or owner are decided once per key. Cover both
+  // orders, body conditions in between, nesting, single conditions and rules
+  // that start with an unkeyed condition.
+  auto ascii=[](std::u16string_view value){std::string out;for(auto c:value)out.push_back(static_cast<char>(c));return out;};
+  const auto& proto=metadata.prototypes[metadata.method_refs[metadata.methods[target].method_index].type];
+  const auto home='"'+ascii(metadata.methods[target].owner)+'"',returned='"'+ascii(metadata.strings[metadata.types[proto.return_type]])+'"';
+  const auto count=std::to_string(proto.parameters.size());
+  const std::string body=R"({"using_strings":{"all":["used-string"]}})",sink=R"({"invokes":{"all":[{"name":"sink"}]}})";
+  const std::string conditions[]={
+   R"({"owner":)"+home+"}",
+   R"({"return_type":"I"})",
+   R"({"return_type":)"+returned+R"(,"param_count":)"+count+R"(,"using_strings":{"all":["used-string"]}})",
+   R"({"all":[{"owner":{"op":"prefix","value":"Labsent/"}},{"return_type":)"+returned+"},"+body+"]}",
+   R"({"all":[{"owner":)"+home+R"(},{"return_type":)"+returned+"},"+sink+"]}",
+   R"({"all":[{"return_type":)"+returned+"},"+body+R"(,{"owner":)"+home+R"(},{"param_count":)"+count+"}]}",
+   R"({"all":[{"param_count":)"+count+R"(},{"owner":{"op":"contains","value":"absent"}},{"name":"uses"}]})",
+   R"({"not":{"owner":)"+home+"}}",
+   R"({"any":[{"return_type":"I"},{"param_count":3}]})",
+   R"({"all":[{"any":[{"return_type":"J"},{"not":{"return_type":)"+returned+"}}]},"+body+"]}",
+   R"({"all":[{"superclass":"Ljava/lang/Object;"},{"return_type":"J"}]})",
+   R"({"all":[{"owner_flags":{"value":1}},{"prototype":{"op":"prefix","value":"("}},)"+sink+"]}",
+   R"({"all":[{"name":"uses"},{"owner":)"+home+"},"+body+"]}",
+   R"({"all":[{"parameters":[]},{"owner":)"+home+R"(},{"flags_contains":8}]})"};
+  std::vector<query::Plan> keyed_plans;for(const auto& where:conditions)keyed_plans.push_back(compile(R"({"schema_version":1,"relation":"method_defs","where":)"+where+"}"));
+  std::vector<const query::Plan*> keyed;for(auto& plan:keyed_plans)keyed.push_back(&plan);
+  std::vector<const query::Plan*> keyed_reversed(keyed.rbegin(),keyed.rend());
+  for(const auto* set:{&keyed,&keyed_reversed})for(const auto& dataset:{data,partial})fused(*set,dataset,{},0);
+  for(auto& plan:keyed_plans){const auto original=plan.max_work;
+   for(uint64_t limit=1;limit<=240;++limit){plan.max_work=limit;fused(keyed,data,{},0);}
+   plan.max_work=original;}
+  for(auto& plan:keyed_plans)for(uint32_t limit:{1u,2u}){const auto original=plan.max_results;plan.max_results=limit;fused(keyed_reversed,data,{},0);plan.max_results=original;}
+  // Screening tables and the decode buffer are optional storage: failing exactly
+  // those requests must leave every rule with its scalar outcome.
+  std::vector<const query::Plan*> metadata_only;for(auto& plan:keyed_plans)if(!plan.demand_mask)metadata_only.push_back(&plan);
+  auto optional_storage=[&](const std::vector<const query::Plan*>& rules,size_t bytes,size_t alignment){
+   size_t at=0,failures=0;
+   for(;;++failures){
+    std::vector<Memory> scalar_memory(rules.size()),fused_memory(rules.size());Memory scalar_coord,fused_coord;
+    std::vector<std::string> ids;for(size_t i=0;i<rules.size();++i)ids.push_back("lane"+std::to_string(i));
+    std::vector<planner::Rule> scalar,lanes;for(size_t i=0;i<rules.size();++i){scalar.push_back({ids[i],rules[i],&scalar_memory[i],{}});lanes.push_back({ids[i],rules[i],&fused_memory[i],{},true});}
+    {auto clean=planner::execute(data,lanes,&fused_coord,{},0,true);CHECK(clean.fused_methods_used);}
+    const auto& requests=fused_memory[0].requests;while(at<requests.size()&&requests[at]!=std::pair{bytes,alignment})++at;
+    if(at==requests.size())break;
+    fused_memory[0].calls=0;fused_memory[0].fail_at=at++;
+    {auto expected=planner::execute(data,scalar,&scalar_coord,{},0);auto actual=planner::execute(data,lanes,&fused_coord,{},0,true);
+     CHECK(actual.fused_methods_used);for(size_t i=0;i<rules.size();++i)same(expected.rules[i],actual.rules[i]);}
+    CHECK(fused_memory[0].calls>fused_memory[0].fail_at);
+    for(size_t i=0;i<rules.size();++i)CHECK(scalar_memory[i].used==0&&fused_memory[i].used==0);
+    CHECK(scalar_coord.used==0&&fused_coord.used==0);++cases;
+   }
+   return failures;
+  };
+  for(auto keys:{metadata.prototypes.size(),metadata.types.size()})
+   CHECK(optional_storage(metadata_only,keys*(metadata_only.size()+2)*sizeof(uint32_t),alignof(uint32_t))>=data.sources.size());
+  CHECK(optional_storage(shareable,size_t{128}<<10,alignof(std::byte))==data.sources.size());
+  // A failed allocation may fail a lane or the whole call, but it must not
+  // leak or alter a lane that still reports a result.
+  for(const auto* rules:{&mixed,&keyed})for(size_t failing:{size_t(0),size_t(3)})for(size_t n=0;n<80;++n){
+   std::vector<Memory> scalar_memory(rules->size()),fused_memory(rules->size());Memory scalar_coord,fused_coord;fused_memory[failing].fail_at=n;
+   std::vector<std::string> ids;for(size_t i=0;i<rules->size();++i)ids.push_back("lane"+std::to_string(i));
+   std::vector<planner::Rule> scalar,lanes;for(size_t i=0;i<rules->size();++i){scalar.push_back({ids[i],(*rules)[i],&scalar_memory[i],{}});lanes.push_back({ids[i],(*rules)[i],&fused_memory[i],{},true});}
+   {auto expected=planner::execute(data,scalar,&scalar_coord,{},0);
+    try{auto actual=planner::execute(data,lanes,&fused_coord,{},0,true);
+     for(size_t i=0;i<rules->size();++i)if(actual.rules[i].code!=planner::OutcomeCode::out_of_memory)same(expected.rules[i],actual.rules[i]);
+    }catch(const std::bad_alloc&){}}
+   for(size_t i=0;i<rules->size();++i)CHECK(scalar_memory[i].used==0&&fused_memory[i].used==0);
+   CHECK(scalar_coord.used==0&&fused_coord.used==0);++cases;
+  }
+ }
  CHECK(temp.used==0);std::cout<<"PASS internal multirule differential "<<cases<<" cases, physical reuse, scope, budgets, OOM, cancellation and corruption\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
 

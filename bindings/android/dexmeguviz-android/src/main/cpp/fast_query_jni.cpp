@@ -101,7 +101,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_jichuo1_dexmeguviz_FastDe
  }catch(const std::length_error&){fail(env,DMG_BUDGET_EXCEEDED,-1);}catch(const std::bad_alloc&){fail(env,DMG_OUT_OF_MEMORY,-1);}catch(...){fail(env,DMG_INTERNAL_ERROR,-1);}return nullptr;
 }
 extern "C" JNIEXPORT void JNICALL Java_io_github_jichuo1_dexmeguviz_FastDexQuery_nativeClose(JNIEnv* env,jclass,jlong token) noexcept {
- try{std::lock_guard lock(gate);sessions.erase(token);}catch(...){fail(env,DMG_INTERNAL_ERROR,-1);}
+ try{std::shared_ptr<PlanOwner> owner;{std::lock_guard lock(gate);const auto it=sessions.find(token);if(it==sessions.end())return;owner=std::move(it->second);sessions.erase(it);}}catch(...){fail(env,DMG_INTERNAL_ERROR,-1);}
 }
 
 namespace {
@@ -128,12 +128,12 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_jichuo1_dexmeguviz_FastDe
   const auto n=env->GetArrayLength(paths);if(n<1||n>1024||env->GetArrayLength(slots)!=n||env->GetArrayLength(allow)!=n||env->GetArrayLength(source_limits)!=13||env->GetArrayLength(query_limits)!=7||max_wire<1||static_cast<uint32_t>(max_wire)>max_archive_wire_bytes)throw std::invalid_argument("invalid archive dimensions");
   auto owner=lookup(token);if(!owner){fail(env,DMG_CLOSED,-1);return nullptr;}
   std::array<jlong,13> a{};std::array<jlong,7> q{};std::vector<jboolean> allowed(static_cast<size_t>(n));
-  env->GetLongArrayRegion(source_limits,0,13,a.data());env->GetLongArrayRegion(query_limits,0,7,q.data());env->GetBooleanArrayRegion(allow,0,n,allowed.data());if(env->ExceptionCheck())return nullptr;
+  env->GetLongArrayRegion(source_limits,0,13,a.data());if(env->ExceptionCheck())return nullptr;env->GetLongArrayRegion(query_limits,0,7,q.data());if(env->ExceptionCheck())return nullptr;env->GetBooleanArrayRegion(allow,0,n,allowed.data());if(env->ExceptionCheck())return nullptr;
   native_apk_candidate::Limits lim{bound32(a[0]),bound32(a[1]),bound32(a[2]),bound32(a[3]),bound32(a[4]),bound(a[5]),bound(a[6]),bound(a[7]),bound(a[8]),bound(a[9]),bound(a[10]),bound(a[11]),bound(a[12]),digest==JNI_TRUE};
   dmg_fast_limits_v1 sl{sizeof(sl),DMG_ABI_VERSION,bound(q[0]),bound32(q[1]),bound32(q[2]),bound(q[3]),bound32(q[4]),bound32(q[5]),1,0};
   const auto each_wire=bound(q[6]);if(!each_wire||each_wire>max_wire_bytes)throw std::invalid_argument("invalid per-source wire limit");
   std::vector<native_apk_candidate::Input> inputs;inputs.reserve(static_cast<size_t>(n));
-  for(jsize i=0;i<n;++i){auto path=static_cast<jstring>(env->GetObjectArrayElement(paths,i));auto slot=static_cast<jstring>(env->GetObjectArrayElement(slots,i));if(env->ExceptionCheck())return nullptr;
+  for(jsize i=0;i<n;++i){auto path=static_cast<jstring>(env->GetObjectArrayElement(paths,i));if(env->ExceptionCheck())return nullptr;auto slot=static_cast<jstring>(env->GetObjectArrayElement(slots,i));if(env->ExceptionCheck())return nullptr;
    auto path_data=jchars(env,path),slot_data=jchars(env,slot);env->DeleteLocalRef(path);env->DeleteLocalRef(slot);inputs.push_back({native_path(path_data),std::move(slot_data),allowed[static_cast<size_t>(i)]==JNI_TRUE});}
   auto result=native_apk_candidate::scan(inputs,lim,owner->value,sl);Wire wire(static_cast<size_t>(max_wire));wire.u32(0x31415044);wire.u32(static_cast<uint32_t>(result.inputs.size()));
   for(const auto& input:result.inputs){wire.u32(input.sources);wire.u64(input.archive_bytes);wire.u64(input.dex_bytes);wire.u64(input.compressed_bytes);}

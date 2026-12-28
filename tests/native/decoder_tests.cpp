@@ -173,7 +173,7 @@ int main() {
         const auto shared_payload = code(std::array<uint16_t, 14>{0x002b, 8, 0, 0x002b, 5, 0, 0x000e, 0, 0x0100, 1, 0, 0, 3, 0});
         CHECK(decode(input(shared_payload)).payload_work == 3); ++checks;
         reject(DecodeCode::budget, [&] { (void)decode(input(shared_payload), limit); }); ++checks;
-        limit = {}; limit.demand_mask = 256;
+        limit = {}; limit.demand_mask = 1024;
         reject(DecodeCode::unsupported, [&] { (void)decode(input(sample), limit); }); ++checks;
         unsigned calls = 0;
         limit = {}; limit.cancel_context = &calls;
