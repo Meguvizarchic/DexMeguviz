@@ -90,7 +90,8 @@ def main():
     failures = 0
     try:
         for abi in abis:
-            installed = call('install', '-r', '--abi', abi, apk)
+            call('uninstall', PACKAGE)  # Installing over the old package may keep its ABI.
+            installed = call('install', '--abi', abi, apk)
             if installed.returncode:
                 sys.exit(f'install failed for {abi}: {installed.stdout}{installed.stderr}')
             lines, failed, ran, api = [], [], 0, '?'
