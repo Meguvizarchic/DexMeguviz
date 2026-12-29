@@ -379,7 +379,25 @@ int main(int argc,char** argv){try{
    R"({"all":[{"superclass":"Ljava/lang/Object;"},{"return_type":"J"}]})",
    R"({"all":[{"owner_flags":{"value":1}},{"prototype":{"op":"prefix","value":"("}},)"+sink+"]}",
    R"({"all":[{"name":"uses"},{"owner":)"+home+"},"+body+"]}",
-   R"({"all":[{"parameters":[]},{"owner":)"+home+R"(},{"flags_contains":8}]})"};
+   R"({"all":[{"parameters":[]},{"owner":)"+home+R"(},{"flags_contains":8}]})",
+    // A leading exact name is compared directly; other name conditions are not.
+    R"({"name":"uses","return_type":)"+returned+R"(,"param_count":)"+count+"}",
+    R"({"name":"uses","return_type":"J","using_strings":{"all":["used-string"]}})",
+    R"({"name":"uses","owner":"Labsent;","return_type":)"+returned+"}",
+    R"({"name":"uses","owner":)"+home+R"(,"return_type":"J"})",
+    R"({"name":"usez","param_count":)"+count+"}",
+    R"({"name":{"op":"prefix","value":"us"},"return_type":"J"})",
+    R"({"name":{"op":"exact","value":"USES","ascii_case_insensitive":true},"return_type":)"+returned+"}",
+    R"({"all":[{"name":"uses"},{"name":"sink"}]})",
+    R"({"not":{"name":"uses"}})",
+    R"({"all":[{"name":"uses"},{"flags_contains":8},{"return_type":"J"}]})",
+    // Conditions compared without the evaluator, and those that must still use it.
+    R"({"return_type":)"+returned+R"(,"parameters":["I"]})",
+    R"({"owner":{"op":"prefix","value":"L"},"return_type":{"op":"prefix","value":)"+returned+"}}",
+    R"({"owner":{"op":"prefix","value":"l","ascii_case_insensitive":true},"param_count":)"+count+"}",
+    R"({"all":[{"all":[{"return_type":)"+returned+R"(},{"param_count":)"+count+"}]},{\"owner\":"+home+"},"+body+"]}",
+    // More parameters than the flat conditions have room for.
+    [&]{std::string many;for(int i=0;i<120;++i)many+=i?R"(,"I")":R"("I")";return R"({"parameters":[)"+many+"]}";}()};
   std::vector<query::Plan> keyed_plans;for(const auto& where:conditions)keyed_plans.push_back(compile(R"({"schema_version":1,"relation":"method_defs","where":)"+where+"}"));
   std::vector<const query::Plan*> keyed;for(auto& plan:keyed_plans)keyed.push_back(&plan);
   std::vector<const query::Plan*> keyed_reversed(keyed.rbegin(),keyed.rend());
@@ -388,6 +406,21 @@ int main(int argc,char** argv){try{
    for(uint64_t limit=1;limit<=240;++limit){plan.max_work=limit;fused(keyed,data,{},0,limit%8==0);}
    plan.max_work=original;}
   for(auto& plan:keyed_plans)for(uint32_t limit:{1u,2u}){const auto original=plan.max_results;plan.max_results=limit;fused(keyed_reversed,data,{},0);plan.max_results=original;}
+  // Prototypes that differ in their parameters: a later condition on the same key
+  // rejects, and a count outside its limits is charged before a condition on the owner.
+  {
+   const auto varied_bytes=read(std::filesystem::path(argv[1])/"generated/extended/shared-items.dex");const auto varied_metadata=read_metadata(varied_bytes);
+   std::array<reference::SourceView,2> varied_sources{{{0,0,&varied_metadata,varied_bytes},{1,1,&varied_metadata,varied_bytes}}};const reference::DatasetView varied{varied_sources,slots,true};
+   std::vector<query::Plan> varied_plans;
+   for(const std::string where:{R"({"return_type":"V","param_count":2})",R"({"return_type":"V","param_count":9})",R"({"return_type":"J","param_count":1})",
+    R"({"return_type":"V","parameters":["J","I"]})",R"({"parameters":["J"]})",R"({"parameters":["I","I"]})",R"({"owner":"Lsample/Base;","return_type":"V","param_count":1})",
+    R"({"param_count":{"min":0,"max":1},"superclass":"Labsent;"})",R"({"param_count":{"min":1,"max":9},"superclass":"Labsent;"})",
+    R"({"name":"beta","param_count":{"min":0,"max":1},"superclass":"Labsent;"})",R"({"name":"beta","return_type":"V","param_count":2})"})
+    varied_plans.push_back(compile(R"({"schema_version":1,"relation":"method_defs","where":)"+where+"}"));
+   std::vector<const query::Plan*> rules;for(auto& plan:varied_plans)rules.push_back(&plan);
+   fused(rules,varied,{},0);
+   for(auto& plan:varied_plans){const auto original=plan.max_work;for(uint64_t limit=1;limit<=120;++limit){plan.max_work=limit;fused(rules,varied,{},0,limit%8==0);}plan.max_work=original;}
+  }
   // Screening tables and the decode buffer are optional storage: failing exactly
   // those requests must leave every rule with its scalar outcome.
   std::vector<const query::Plan*> metadata_only;for(auto& plan:keyed_plans)if(!plan.demand_mask)metadata_only.push_back(&plan);

@@ -609,9 +609,10 @@ private:
         witness(body->has_body?WitnessKind::instruction_scope:WitnessKind::no_body,index,Truth::no);return Truth::no;
     }
 };
-// Fused rules mostly start with conditions on the prototype or the owner type.
-// Their outcome is computed once per key by the ordinary evaluator, so one row
-// lookup per key rejects a method for many rules with their exact logical work.
+// Fused rules mostly start with an exact name or with conditions on the prototype
+// or the owner type. Names are compared directly; the other outcomes are computed
+// once per key, so one row lookup per key rejects a method for many rules. Every
+// rejection carries the exact logical work of the ordinary evaluator.
 // Anything not rejected here takes the ordinary path from the beginning.
 class MetadataScreen {
 public:
@@ -620,20 +621,25 @@ public:
         source(source),facts(*source.facts),stride(lanes+2),tables{Table(memory),Table(memory)}{}
     void add(size_t lane,const query::Plan& plan,Evaluator& evaluator){
         std::span<const uint32_t> items;
-        if(key(plan,plan.root)!=no_key){items={&plan.root,1};base[lane]=1;}
+        if(key(plan,plan.root)!=no_key||exact_name(plan,plan.root)){items={&plan.root,1};base[lane]=1;}
         else if(plan.nodes[plan.root].kind==Kind::all){items=plan.nodes[plan.root].children;base[lane]=2;}
         const uint32_t bit=uint32_t{1}<<lane;size_t at=0;
+        while(at<items.size()&&plan.nodes[items[at]].demand_mask)++at;
+        if(at<items.size()&&exact_name(plan,items[at])){names[lane]=plan.texts[plan.nodes[items[at++]].text].text;named|=bit;screened|=bit;}
         for(unsigned run=0;run<2;++run){
             while(at<items.size()&&plan.nodes[items[at]].demand_mask)++at;
             if(at==items.size())break;
             const auto kind=key(plan,items[at]);if(kind==no_key)break;
             const auto begin=at;while(at<items.size()&&(plan.nodes[items[at]].demand_mask||key(plan,items[at])==kind))++at;
             conditions[kind][lane]=items.subspan(begin,at-begin);used[kind]|=bit;screened|=bit;
+            const auto first=step_count;uint32_t before=0;bool flat=true;
+            for(auto index:conditions[kind][lane])if(flat&&!plan.nodes[index].demand_mask)flat=flatten(plan,index,before);
+            if(flat)flattened[kind][lane]={first,step_count-first};else step_count=first;
             if(!run&&kind==owner_key)owner_first|=bit;
         }
         evaluators[lane]=&evaluator;
     }
-    // The tables are optional: without memory for them every rule runs normally.
+    // The tables are optional: without memory for them only names reject methods.
     void prepare(){
         if(facts.methods.empty()){disable();return;}
         const std::array<size_t,2> keys{facts.prototypes.size(),facts.types.size()};
@@ -641,17 +647,28 @@ public:
         try{for(size_t kind=0;kind<2;++kind)if(used[kind])tables[kind].resize(keys[kind]*stride);}
         catch(const std::bad_alloc&){disable();for(auto& table:tables){table.clear();table.shrink_to_fit();}}
     }
-    void disable()noexcept{screened=0;}
+    void disable()noexcept{screened=named;}
     // room holds each rule's remaining work; a rule without enough of it is not
     // rejected here and fails at its ordinary position.
     uint32_t reject(uint32_t ordinal,uint32_t live,std::array<uint64_t,max_lanes>& room){
         live&=screened;if(!live)return 0;
         const auto& ref=facts.method_refs[facts.methods[ordinal].method_index];
+        uint32_t rejected=0,open=live;
+        if(auto left=live&named){
+            const std::u16string_view name=facts.strings[ref.name];
+            for(;left;left&=left-1){
+                const auto lane=static_cast<unsigned>(std::countr_zero(left));const uint32_t bit=uint32_t{1}<<lane;
+                const auto compared=compare(names[lane],name,false);name_work[lane]=1+compared.work;if(compared.matched)continue;
+                open&=~bit;const uint64_t cost=uint64_t{base[lane]}+name_work[lane];if(cost>room[lane])continue;
+                room[lane]-=cost;rejected|=bit;
+            }
+        }
+        if(!(open&(used[0]|used[1])))return rejected;
         const std::array<const uint32_t*,2> rows{row(prototype_key,ref.type,ordinal,live),row(owner_key,ref.owner,ordinal,live)};
-        uint32_t rejected=0;
-        for(auto left=live&rows[0][1]&rows[1][1]&(rows[0][0]|rows[1][0]);left;left&=left-1){
+        for(auto left=open&rows[0][1]&rows[1][1]&(rows[0][0]|rows[1][0]);left;left&=left-1){
             const auto lane=static_cast<unsigned>(std::countr_zero(left));const size_t first=(owner_first>>lane)&1u;
             uint64_t cost=uint64_t{base[lane]}+rows[first][2+lane];if(!((rows[first][0]>>lane)&1u))cost+=rows[1-first][2+lane];
+            if((named>>lane)&1u)cost+=name_work[lane];
             if(cost>room[lane])continue;
             room[lane]-=cost;rejected|=uint32_t{1}<<lane;
         }
@@ -660,6 +677,42 @@ public:
 private:
     using Table=std::pmr::vector<uint32_t>;
     static constexpr size_t prototype_key=0,owner_key=1,no_key=2;
+    // One leaf condition with the work charged from the previous leaf up to it.
+    struct Step {Kind kind=Kind::yes;bool prefix=false;uint32_t before=0,argument=0,minimum=0,maximum=0;std::u16string_view text;};
+    struct Range {size_t first=0,count=0;};
+    struct Compared {bool matched;uint32_t work;};
+    static bool plain(const query::TextMatcher& m){return !m.ascii_fold&&(m.op==query::TextOp::exact||m.op==query::TextOp::prefix);}
+    static bool exact_name(const query::Plan& plan,uint32_t index){
+        const auto& n=plan.nodes[index];return n.kind==Kind::name&&n.text!=query::none&&plain(plan.texts[n.text])&&plan.texts[n.text].op==query::TextOp::exact;
+    }
+    // The outcome and work of text_match for a plain matcher.
+    static Compared compare(std::u16string_view text,std::u16string_view value,bool prefix){
+        if(prefix?value.size()<text.size():value.size()!=text.size())return {false,0};
+        for(size_t i=0;i<text.size();++i)if(value[i]!=text[i])return {false,static_cast<uint32_t>(i+1)};
+        return {true,static_cast<uint32_t>(text.size())};
+    }
+    bool flatten(const query::Plan& plan,uint32_t index,uint32_t& before){
+        const auto& n=plan.nodes[index];++before;
+        if(n.kind==Kind::all){for(auto child:n.children)if(!flatten(plan,child,before))return false;return true;}
+        if(step_count==steps.size())return false;
+        Step step{n.kind,false,before,n.argument,n.minimum,n.maximum,{}};
+        if(n.kind!=Kind::parameter_count){
+            if((n.kind!=Kind::return_type&&n.kind!=Kind::parameter_type&&n.kind!=Kind::owner)||n.text==query::none||!plain(plan.texts[n.text]))return false;
+            step.prefix=plan.texts[n.text].op==query::TextOp::prefix;step.text=plan.texts[n.text].text;
+        }
+        before=0;steps[step_count++]=step;return true;
+    }
+    // own is the return type of a prototype key or the name of an owner key.
+    Evaluator::Screened decide(Range range,const Prototype* proto,std::u16string_view own)const{
+        uint64_t work=0;
+        for(size_t i=range.first;i<range.first+range.count;++i){
+            const auto& step=steps[i];work+=step.before;auto value=own;
+            if(step.kind==Kind::parameter_count){if(proto->parameters.size()<step.minimum||proto->parameters.size()>step.maximum)return {true,work};continue;}
+            if(step.kind==Kind::parameter_type){if(step.argument>=proto->parameters.size())return {true,work};value=type_name(facts,proto->parameters[step.argument]);}
+            const auto compared=compare(step.text,value,step.prefix);work+=compared.work;if(!compared.matched)return {true,work};
+        }
+        return {false,work};
+    }
     static size_t key(const query::Plan& plan,uint32_t index){
         const auto& n=plan.nodes[index];
         switch(n.kind){
@@ -679,12 +732,13 @@ private:
         static constexpr std::array<uint32_t,max_lanes+2> neutral{0,UINT32_MAX};
         if(tables[kind].empty())return neutral.data();
         auto* out=tables[kind].data()+size_t{index}*stride;if(out[1])return out;
-        const auto view=entity(source,query::Relation::method_defs,ordinal);
-        for(auto left=live;left;left&=left-1){
+        const auto* proto=kind==prototype_key?&facts.prototypes[index]:nullptr;const auto own=type_name(facts,proto?proto->return_type:index);
+        std::optional<EntityView> view;out[1]=live&~used[kind];
+        for(auto left=live&used[kind];left;left&=left-1){
             const auto lane=static_cast<unsigned>(std::countr_zero(left));const uint32_t bit=uint32_t{1}<<lane;
-            if(!(used[kind]&bit)){out[1]|=bit;continue;}
             try{
-                const auto value=evaluators[lane]->screen(view,conditions[kind][lane]);if(value.work>UINT32_MAX)continue;
+                const auto range=flattened[kind][lane];if(!range.count&&!view)view.emplace(entity(source,query::Relation::method_defs,ordinal));
+                const auto value=range.count?decide(range,proto,own):evaluators[lane]->screen(*view,conditions[kind][lane]);if(value.work>UINT32_MAX)continue;
                 out[2+lane]=static_cast<uint32_t>(value.work);if(value.rejected)out[0]|=bit;out[1]|=bit;
             }catch(...){} // The ordinary path reports it for this rule alone.
         }
@@ -693,7 +747,9 @@ private:
     const SourceView& source;const Facts& facts;size_t stride;std::array<Table,2> tables;
     std::array<std::array<std::span<const uint32_t>,max_lanes>,2> conditions{};
     std::array<Evaluator*,max_lanes> evaluators{};std::array<uint32_t,max_lanes> base{};std::array<uint32_t,2> used{};
-    uint32_t screened=0,owner_first=0;
+    uint32_t screened=0,owner_first=0,named=0;
+    std::array<std::u16string_view,max_lanes> names;std::array<uint32_t,max_lanes> name_work{};
+    std::array<std::array<Range,max_lanes>,2> flattened{};std::array<Step,96> steps{};size_t step_count=0;
 };
 int compare_text(std::u16string_view a,std::u16string_view b,Work& work){
     const auto length=std::min(a.size(),b.size());for(size_t i=0;i<length;++i){work.charge();if(a[i]!=b[i])return a[i]<b[i]?-1:1;}return a.size()==b.size()?0:a.size()<b.size()?-1:1;
