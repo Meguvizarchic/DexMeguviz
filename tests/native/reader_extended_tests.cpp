@@ -16,6 +16,7 @@
 #include <limits>
 #include <memory_resource>
 #include <stdexcept>
+#include <string>
 #include <vector>
 #ifdef _MSC_VER
 #include <crtdbg.h>
@@ -54,6 +55,23 @@ template<typename Work> void corrupt(Work&& work) {
     try { work(); }
     catch (const dexmeguviz::ReadError& error) { CHECK(error.code == dexmeguviz::ReadCode::corrupt); rejected = true; }
     CHECK(rejected);
+}
+
+// The error for a container of two 041 headers and one more word, where the first header has one
+// string ID at the given offset.
+std::string container_error(uint32_t string_ids) {
+    std::vector<uint8_t> bytes(244);
+    const auto put = [&](size_t at, uint32_t value) { for (int i = 0; i < 4; ++i) bytes[at + i] = static_cast<uint8_t>(value >> (8 * i)); };
+    for (const uint32_t header : {0u, 120u}) {
+        const std::array<uint8_t, 8> magic{'d', 'e', 'x', '\n', '0', '4', '1', 0};
+        std::copy(magic.begin(), magic.end(), bytes.begin() + header);
+        put(header + 32, header ? 124 : 120); put(header + 36, 120); put(header + 40, 0x12345678);
+        put(header + 112, 244); put(header + 116, header);
+    }
+    put(56, 1); put(60, string_ids);
+    try { (void)dexmeguviz::read_metadata_041(bytes, 0); }
+    catch (const dexmeguviz::ReadError& error) { return std::to_string(error.offset) + ' ' + error.what(); }
+    return {};
 }
 
 int main(int argc, char** argv) {
@@ -139,13 +157,19 @@ int main(int argc, char** argv) {
             CHECK(first != 0 && second > first + 128);
         }
         ++passed;
+        CHECK(dexmeguviz::read_metadata(load(directory / "two-try-items.dex")).methods.size() == 4);
+        ++passed;
+        std::cout << "checking 041 data over another header\n";
+        CHECK(container_error(120) == "120 041 data overlaps another logical header");
+        CHECK(container_error(240) == "52 map is outside the data section");
+        passed += 2;
         std::cout << "checking malformed metadata\n";
-        const std::array<const char*, 16> malformed{
+        const std::array<const char*, 17> malformed{
             "type-list-interior", "type-list-count-low", "type-list-count-high",
             "code-interior", "code-count-low", "code-count-high", "incoming-mismatch",
             "registers-too-small", "empty-code", "handler-interior", "handler-address-oob",
             "catch-all-address-oob", "try-range-oob", "handlers-count-zero",
-            "class-topology", "interface-topology",
+            "class-topology", "interface-topology", "handler-from-previous-code",
         };
         for (const auto* name : malformed) {
             std::cout << "  " << name << '\n';

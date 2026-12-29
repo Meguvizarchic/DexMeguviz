@@ -26,7 +26,7 @@ def checksums(data: bytearray) -> None:
     struct.pack_into("<I", data, 8, zlib.adler32(data[12:]) & 0xffffffff)
 
 
-def build(first_code_units: int = 1) -> tuple[bytearray, dict]:
+def build(first_code_units: int = 1, first_has_try: bool = False) -> tuple[bytearray, dict]:
     base, child, marker = "Lsample/Base;", "Lsample/Child;", "Lsample/Marker;"
     obj, thrown = "Ljava/lang/Object;", "Ljava/lang/Throwable;"
     type_names = ["I", "J", "V", base, child, marker, obj, thrown]
@@ -82,9 +82,13 @@ def build(first_code_units: int = 1) -> tuple[bytearray, dict]:
     align()
     sections.append((0x2001, 2, len(image)))
     code_a = len(image)
-    image.extend(struct.pack("<HHHHII", 3, 3, 0, 0, 0, first_code_units))
+    image.extend(struct.pack("<HHHHII", 3, 3, 0, int(first_has_try), 0, first_code_units))
     image.extend(bytes((first_code_units - 1) * 2) + struct.pack("<H", 0x000e))
     align()
+    if first_has_try:
+        # Two handlers, at offsets 1 and 5 of the list; the second code_item only has one, at 1.
+        image.extend(struct.pack("<IHH", 0, 1, 1) + b"\x02" + (b"\x7f" + uleb(type_id[thrown]) + b"\0\0") * 2)
+        align()
     code_b = len(image)
     image.extend(struct.pack("<HHHHIIHH", 1, 0, 0, 1, 0, 2, 0, 0x000e))
     try_at = len(image)
@@ -158,6 +162,10 @@ def write_corpus(output: Path) -> dict:
 
     write("shared-items.dex", bytearray(base), True, "Shared parameter/interface lists and shared code item; valid local class topology; bounded catch-all metadata")
     write("distant-code-items.dex", build(101)[0], True, "As shared-items, with the second code_item more than 128 bytes after the first")
+    tries, tries_layout = build(first_has_try=True)
+    write("two-try-items.dex", bytearray(tries), True, "As shared-items, with a try block and two handlers in the first code_item too")
+    struct.pack_into("<H", tries, tries_layout["try_at"] + 6, 5)
+    write("handler-from-previous-code.dex", tries, False, "try handler offset is a handler start only in the previous code_item")
 
     def change(name: str, edits, reason: str) -> None:
         data = bytearray(base)

@@ -752,12 +752,12 @@
     {
       "id": "extended",
       "generator": "generators/metadata_extended.py",
-      "generator_sha256": "1ff886844835010ee12bd44442eaf0ccd27789a757b13bd99528978e7cbaa470",
+      "generator_sha256": "d2fae90189b53375e1bf2e8bb7f46e1c62bbd9914848afba52b5a1b6d328e067",
       "scope": "shared items, SLEB, type lists, code metadata and topology",
       "license": "Project-original; distribution license pending owner decision",
       "oracle": "Authored semantic model and independent byte readers; never native first-run golden",
       "oracle_files": {
-        "generated/extended/manifest.json": "08e9170d3a7ace2888df21175e370498a538375bcc85fcdc35b1a1cab6d86770"
+        "generated/extended/manifest.json": "6be1f5c9c2d8e77f9a8358185cbafd4856fe324dd836ce48f2518744a4134453"
       },
       "files": [
         {
@@ -801,6 +801,11 @@
           "sha256": "a098938e3b1206d0ed9c944a47a64eea8c2bcc032115d46f0550e0d89446ac29"
         },
         {
+          "path": "generated/extended/handler-from-previous-code.dex",
+          "bytes": 888,
+          "sha256": "c4b51be25e25f69fef639e456c32612aae23570e99f51986ef8a0ddacc56ab34"
+        },
+        {
           "path": "generated/extended/handler-interior.dex",
           "bytes": 868,
           "sha256": "c500ebe9a0a565c524dcc0424dd63cdbde57f5b7bbbfbeec46c068bb2c1ea752"
@@ -834,6 +839,11 @@
           "path": "generated/extended/try-range-oob.dex",
           "bytes": 868,
           "sha256": "4898e2db28030c1b9a572a204fb053303f1426a6bb84d57b18b6545b1e7702d6"
+        },
+        {
+          "path": "generated/extended/two-try-items.dex",
+          "bytes": 888,
+          "sha256": "af08430def4385b4327a6176a9a1463bbb1a057651ebd15356cd420217fffdcb"
         },
         {
           "path": "generated/extended/type-list-count-high.dex",
