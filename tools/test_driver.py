@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -89,8 +90,10 @@ def main():
         assert call(['query',input_file,'--query',query_path,'--json'],3)['execution_status']=='BudgetExceeded';passed+=1
         apk=Path(directory)/'sample.apk';apk.write_bytes(b'PK\x03\x04'+b'\0'*40)
         assert call(['inspect',apk,'--json'],2)['execution_status']=='CorruptInput';passed+=1
-        broken=subprocess.Popen([str(args.cli),'inspect',str(input_file),'--json'],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-        broken.stdout.close()
+        # Close the reader before starting the CLI, or a fast run can finish writing first.
+        read_fd,write_fd=os.pipe();os.close(read_fd)
+        try:broken=subprocess.Popen([str(args.cli),'inspect',str(input_file),'--json'],stdout=write_fd,stderr=subprocess.PIPE)
+        finally:os.close(write_fd)
         diagnostic=broken.stderr.read()
         assert broken.wait(timeout=10)!=0,diagnostic
         passed+=1
