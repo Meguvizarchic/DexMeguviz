@@ -483,7 +483,7 @@ int main(int argc,char** argv){try{
    return failures;
   };
   for(auto keys:{metadata.prototypes.size(),metadata.types.size()})
-   CHECK(optional_storage(metadata_only,keys*(metadata_only.size()+2)*sizeof(uint32_t),alignof(uint32_t))>=data.sources.size());
+   CHECK(optional_storage(metadata_only,keys*(metadata_only.size()+3)*sizeof(uint32_t),alignof(uint32_t))>=data.sources.size());
   CHECK(optional_storage(shareable,size_t{128}<<10,alignof(std::byte))==data.sources.size());
   CHECK(optional_storage(shareable,metadata.method_refs.size()*sizeof(uint32_t),alignof(uint32_t))>=data.sources.size());
   // Scanning ahead needs more memory than the serial scan. When a shared budget cannot

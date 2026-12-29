@@ -619,8 +619,8 @@ private:
 class MetadataScreen {
 public:
     static constexpr size_t max_lanes=32,max_table_bytes=size_t{4}<<20;
-    MetadataScreen(const SourceView& source,size_t lanes,std::pmr::memory_resource* memory):
-        source(source),facts(*source.facts),stride(lanes+2),tables{Table(memory),Table(memory)},calls(memory){}
+    MetadataScreen(const SourceView& source,size_t lanes,std::pmr::memory_resource* memory,bool deferred):
+        source(source),facts(*source.facts),stride(lanes+head),deferred(deferred),tables{Table(memory),Table(memory)},calls(memory){}
     void add(size_t lane,const query::Plan& plan,Evaluator& evaluator){
         std::span<const uint32_t> items;
         if(key(plan,plan.root)!=no_key||exact_name(plan,plan.root)){items={&plan.root,1};base[lane]=1;}
@@ -673,15 +673,28 @@ public:
             }
         }
         if(!(open&(used[0]|used[1])))return rejected;
-        const std::array<const uint32_t*,2> rows{row(prototype_key,ref.type,ordinal,live),row(owner_key,ref.owner,ordinal,live)};
+        const std::array<uint32_t*,2> rows{row(prototype_key,ref.type,ordinal,live),row(owner_key,ref.owner,ordinal,live)};
+        if(deferred){
+            // The first condition alone rejects these rules, at a price fixed by its row.
+            uint32_t counted=0;
+            for(size_t kind=0;kind<2;++kind)if(const auto fixed=rows[kind][0]&leading_key(kind)){++rows[kind][2];counted|=fixed;}
+            rejected|=counted&live;open&=~counted;
+        }
         for(auto left=open&rows[0][1]&rows[1][1]&(rows[0][0]|rows[1][0]);left;left&=left-1){
             const auto lane=static_cast<unsigned>(std::countr_zero(left));const size_t first=(owner_first>>lane)&1u;
-            uint64_t cost=uint64_t{base[lane]}+rows[first][2+lane];if(!((rows[first][0]>>lane)&1u))cost+=rows[1-first][2+lane];
+            uint64_t cost=uint64_t{base[lane]}+rows[first][head+lane];if(!((rows[first][0]>>lane)&1u))cost+=rows[1-first][head+lane];
             if((named>>lane)&1u)cost+=name_work[lane];
             if(cost>room[lane])continue;
             room[lane]-=cost;rejected|=uint32_t{1}<<lane;
         }
         return rejected;
+    }
+    // Work of the counted rejections, which room does not include yet.
+    void owed(std::array<uint64_t,max_lanes>& work)const{
+        if(deferred)for(size_t kind=0;kind<2;++kind)for(size_t at=0;at<tables[kind].size();at+=stride){
+            const auto* row=tables[kind].data()+at;if(!row[2])continue;
+            for(auto left=row[0]&leading_key(kind);left;left&=left-1){const auto lane=static_cast<unsigned>(std::countr_zero(left));work[lane]+=uint64_t{row[2]}*(uint64_t{base[lane]}+row[head+lane]);}
+        }
     }
     // For rules that passed every metadata condition: reject those whose first body
     // condition plainly fails. Matches and anything unclear take the ordinary path.
@@ -695,7 +708,7 @@ public:
         for(auto left=open;left;left&=left-1){
             const auto lane=static_cast<unsigned>(std::countr_zero(left));const uint32_t bit=uint32_t{1}<<lane;const auto& lead=leads[lane];
             uint64_t cost=lead.work;if(named&bit)cost+=name_work[lane];bool passed=true;
-            for(size_t kind=0;kind<2;++kind)if(used[kind]&bit){if((rows[kind][0]&bit)||!(rows[kind][1]&bit))passed=false;else cost+=rows[kind][2+lane];}
+            for(size_t kind=0;kind<2;++kind)if(used[kind]&bit){if((rows[kind][0]&bit)||!(rows[kind][1]&bit))passed=false;else cost+=rows[kind][head+lane];}
             if(!passed||cost>room[lane])continue;
             int64_t id=-2;
             if(lead.exact){
@@ -761,7 +774,9 @@ private:
         if(s.prototype!=query::none)return apart(s.prototype,proto.descriptor);
         return s.returned!=query::none&&apart(s.returned,type_name(facts,proto.return_type));
     }
-    static constexpr size_t prototype_key=0,owner_key=1,no_key=2;
+    static constexpr size_t prototype_key=0,owner_key=1,no_key=2,head=3;
+    // Rules without a leading name whose first keyed condition is of this kind.
+    uint32_t leading_key(size_t kind)const noexcept{return ~named&(kind==owner_key?owner_first:~owner_first);}
     // One leaf condition with the work charged from the previous leaf up to it.
     struct Step {Kind kind=Kind::yes;bool prefix=false;uint32_t before=0,argument=0,minimum=0,maximum=0;std::u16string_view text;};
     struct Range {size_t first=0,count=0;};
@@ -812,9 +827,8 @@ private:
         default:return no_key;
         }
     }
-    // Row layout: rejecting rules, rules with a usable entry, then work per rule.
-    const uint32_t* row(size_t kind,uint32_t index,uint32_t ordinal,uint32_t live){
-        static constexpr std::array<uint32_t,max_lanes+2> neutral{0,UINT32_MAX};
+    // Row layout: rejecting rules, rules with a usable entry, counted methods, then work per rule.
+    uint32_t* row(size_t kind,uint32_t index,uint32_t ordinal,uint32_t live){
         if(tables[kind].empty())return neutral.data();
         auto* out=tables[kind].data()+size_t{index}*stride;if(out[1])return out;
         const auto* proto=kind==prototype_key?&facts.prototypes[index]:nullptr;const auto own=type_name(facts,proto?proto->return_type:index);
@@ -824,12 +838,13 @@ private:
             try{
                 const auto range=flattened[kind][lane];if(!range.count&&!view)view.emplace(entity(source,query::Relation::method_defs,ordinal));
                 const auto value=range.count?decide(range,proto,own):evaluators[lane]->screen(*view,conditions[kind][lane]);if(value.work>UINT32_MAX)continue;
-                out[2+lane]=static_cast<uint32_t>(value.work);if(value.rejected)out[0]|=bit;out[1]|=bit;
+                out[head+lane]=static_cast<uint32_t>(value.work);if(value.rejected)out[0]|=bit;out[1]|=bit;
             }catch(...){} // The ordinary path reports it for this rule alone.
         }
         return out;
     }
-    const SourceView& source;const Facts& facts;size_t stride;std::array<Table,2> tables;Table calls;
+    const SourceView& source;const Facts& facts;size_t stride;bool deferred;std::array<Table,2> tables;Table calls;
+    std::array<uint32_t,max_lanes+head> neutral{0,UINT32_MAX}; // Rejects nothing, so it is never counted.
     std::array<Lead,max_lanes> leads{};uint32_t leading=0,calling=0,name_passed=0;
     std::array<std::array<std::span<const uint32_t>,max_lanes>,2> conditions{};
     std::array<Evaluator*,max_lanes> evaluators{};std::array<uint32_t,max_lanes> base{};std::array<uint32_t,2> used{};
@@ -942,7 +957,7 @@ Result execute(const DatasetView& dataset,const query::Plan& plan,Progress& prog
 
 namespace {
 // Scans the given sources in order with one set of limits per rule.
-void scan_fused_sources(std::span<const SourceView> sources,uint64_t total,bool scope_complete,std::span<FusedMethodLane> lanes,FactsCache* shared_facts,uint64_t* collects){
+void scan_fused_sources(std::span<const SourceView> sources,uint64_t total,bool scope_complete,std::span<FusedMethodLane> lanes,FactsCache* shared_facts,uint64_t* collects,bool deferred=false){
     struct WorkDelete {std::pmr::memory_resource* memory=nullptr;void operator()(Work* p)const{if(p){std::destroy_at(p);memory->deallocate(p,sizeof(Work),alignof(Work));}}};
     struct EvalDelete {std::pmr::memory_resource* memory=nullptr;void operator()(Evaluator* p)const{if(p){std::destroy_at(p);memory->deallocate(p,sizeof(Evaluator),alignof(Evaluator));}}};
     using WorkPtr=std::unique_ptr<Work,WorkDelete>;
@@ -976,7 +991,7 @@ void scan_fused_sources(std::span<const SourceView> sources,uint64_t total,bool 
                 catch(...){lanes[i].memory->deallocate(storage,sizeof(Evaluator),alignof(Evaluator));throw;}}
             catch(...){lanes[i].error=std::current_exception();states[i].stopped=true;}
         }
-        MetadataScreen screen(source,lanes.size(),lanes[0].memory);uint32_t live=0;
+        MetadataScreen screen(source,lanes.size(),lanes[0].memory,deferred);uint32_t live=0;
         for(size_t i=0;i<lanes.size();++i)if(!states[i].stopped){
             live|=uint32_t{1}<<i;room[i]=lanes[i].plan->max_work-lanes[i].progress->profile.work_units;screen.add(i,*lanes[i].plan,*states[i].evaluator);
         }
@@ -1005,7 +1020,8 @@ void scan_fused_sources(std::span<const SourceView> sources,uint64_t total,bool 
                 }catch(...){lane.error=std::current_exception();state.stopped=true;state.evaluator.reset();live&=~(uint32_t{1}<<i);}
             }
         }
-        for(auto left=live;left;left&=left-1)settle(static_cast<size_t>(std::countr_zero(left)),count);
+        std::array<uint64_t,MetadataScreen::max_lanes> owed{};screen.owed(owed);
+        for(auto left=live;left;left&=left-1){const auto i=static_cast<size_t>(std::countr_zero(left));settle(i,count);lanes[i].progress->profile.work_units+=owed[i];}
         visited+=count;
         for(auto& state:states)state.evaluator.reset();
     }
@@ -1035,7 +1051,7 @@ uint32_t scan_fused_parallel(const DatasetView& dataset,uint64_t total,std::span
             rule[active.size()]=i;results.emplace_back(lanes[i].memory);active.push_back({lanes[i].plan,&progress[i],&results.back(),lanes[i].memory,{}});
         }
         if(active.empty())return;
-        uint64_t local=0;scan_fused_sources(dataset.sources.subspan(position,1),total,dataset.scope_complete,active,nullptr,&local);decoded+=local;
+        uint64_t local=0;scan_fused_sources(dataset.sources.subspan(position,1),total,dataset.scope_complete,active,nullptr,&local,true);decoded+=local;
         for(size_t k=0;k<active.size();++k){const auto i=rule[k];
             if(active[k].error||results[k].result_limit){failed|=uint32_t{1}<<i;continue;}
             auto& part=parts[position*width+i];part.profile=progress[i].profile;part.rows=std::move(results[k].rows);spent[i]+=part.profile.work_units;
