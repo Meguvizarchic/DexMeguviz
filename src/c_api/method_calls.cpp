@@ -29,7 +29,7 @@ struct dmg_method_calls_v1 {
 };
 namespace {
 struct CallsDelete {void operator()(dmg_method_calls_v1* p)const noexcept{if(p)destroy(p);}};
-bool deadline(void* context)noexcept{return std::chrono::steady_clock::now()>=static_cast<const Control*>(context)->deadline;}
+bool deadline(void* context)noexcept{return static_cast<const Control*>(context)->expired();}
 }
 extern "C" {
 dmg_status dmg_snapshot_collect_method_calls_v1(dmg_snapshot* snapshot,uint32_t source_index,uint32_t method_ref,

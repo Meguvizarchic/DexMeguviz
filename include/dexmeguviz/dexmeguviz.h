@@ -606,7 +606,7 @@ dmg_status dmg_result_get_source_info(const dmg_result* result,uint32_t index,dm
 dmg_status dmg_result_get_origin(const dmg_result* result,uint32_t row,dmg_source_info* out);
 
 dmg_status dmg_engine_create(const dmg_engine_options* options,dmg_engine** out,dmg_error* error);
-/* Threads one open or fused query may use, including the caller: 0 automatic (default),
+/* Threads one open or synchronous query may use, including the caller: 0 automatic (default),
    1 none besides the caller, 2..4 at most that many. Results do not depend on it. Applies to later calls. */
 dmg_status dmg_engine_set_max_threads_v1(dmg_engine* engine,uint32_t max_threads);
 void dmg_engine_retain(dmg_engine* engine);

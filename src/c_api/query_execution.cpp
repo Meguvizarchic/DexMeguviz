@@ -7,6 +7,7 @@
 // Part I of LICENSE. Part I controls absolutely over Part II.
 
 #include "runtime.hpp"
+#include "source/ordered_work.hpp"
 using namespace dexmeguviz;
 using namespace dexmeguviz::runtime;
 #ifdef DMG_TEST_REVERSE_JOIN_BARRIER
@@ -21,14 +22,21 @@ void fill_query_profile(const reference::Progress& progress,uint32_t count,dmg_q
     const auto& p=progress.profile;*out={p.work_units,p.fact_requests,p.methods_decoded,p.code_units,p.string_pool_lookups,p.invoke_sites,p.field_uses,p.declared_fields,
         p.matches_seen,p.sort_comparisons,count,progress.scope_complete?1u:0u,progress.order_verified?1u:0u};
 }
-reference::Result evaluate_query(const Dataset& dataset,const QueryState& query,reference::Progress& progress,const Control& control,std::pmr::memory_resource* memory,reference::CandidateSink sink,reference::ReverseTargetJoin* reverse_join){
+reference::Result evaluate_query(const Dataset& dataset,const QueryState& query,reference::Progress& progress,const Control& control,std::pmr::memory_resource* memory,reference::CandidateSink sink,reference::ReverseTargetJoin* reverse_join,size_t workers){
     control.check();std::pmr::vector<reference::SourceView> sources(memory);std::pmr::vector<std::string_view> slots(memory);
     for(uint32_t i=0;i<dataset.sources.size();++i){control.check();const auto& s=*dataset.sources[i];sources.push_back({i,s.input_index,&s.facts,s.view()});}
     for(const auto& input:dataset.inputs)slots.push_back(input.slot);
     auto cancelled=[](void* raw)noexcept{
-        const auto& c=*static_cast<const Control*>(raw);return (c.cancelled&&c.cancelled->load(std::memory_order_acquire))||std::chrono::steady_clock::now()>=c.deadline;
+        const auto& c=*static_cast<const Control*>(raw);return (c.cancelled&&c.cancelled->load(std::memory_order_acquire))||c.expired();
     };
-    try{return reference::execute({sources,slots,dataset.scope_complete,reverse_join},*query.plan,progress,memory,{cancelled,const_cast<Control*>(&control)},sink);}
+    const reference::DatasetView view{sources,slots,dataset.scope_complete,reverse_join};
+    // A plain method enumeration that nothing can stop is a fused batch of one: same rows,
+    // counters and errors, but most methods are rejected without a full evaluation.
+    if(!sink.accept&&!reverse_join&&!control.cancelled&&control.deadline==std::chrono::steady_clock::time_point::max()){
+        reference::Result result(memory);reference::FusedMethodLane lane{&*query.plan,&progress,&result,memory,{}};
+        if(reference::execute_fused_methods(view,{&lane,1},nullptr,workers)){if(lane.error)std::rethrow_exception(lane.error);return result;}
+    }
+    try{return reference::execute(view,*query.plan,progress,memory,{cancelled,const_cast<Control*>(&control)},sink,nullptr,workers);}
     catch(const dexmeguviz::query::Error& error){if(error.code==dexmeguviz::query::ErrorCode::cancelled)control.check();throw;}
     catch(const instructions::DecodeError& error){if(error.code==instructions::DecodeCode::cancelled)control.check();throw;}
     catch(const facts::UseScanError& error){if(error.code==facts::UseScanError::Code::cancelled)control.check();throw;}
@@ -58,7 +66,7 @@ dmg_status execute_query(dmg_snapshot* snapshot,const std::shared_ptr<const Quer
         if(!snapshot||!query||!out||snapshot->owner!=query->engine)return DMG_INVALID_ARGUMENT;
         if(snapshot->closed.load(std::memory_order_acquire))return DMG_CLOSED;admit(snapshot->owner);
         Control control;reference::Progress progress;
-        auto evaluated=evaluate_query(*snapshot->dataset,*query,progress,control,&snapshot->owner->scratch_resource);
+        auto evaluated=evaluate_query(*snapshot->dataset,*query,progress,control,&snapshot->owner->scratch_resource,{},nullptr,ordered_workers(snapshot->owner->max_threads));
         auto result=materialize_evaluated(snapshot->owner,snapshot->dataset,query,evaluated,progress,control);
         *out=result.release();return DMG_OK;
     },error);

@@ -14,7 +14,7 @@ public final class ApkFdLimits {
     public final long ownedBytes,maxSourceBytes,maxArchiveBytes,maxTotalArchiveBytes,maxDexBytes,maxTotalDexBytes;
     public final int maxEntries;
     public final long maxCentralDirectoryBytes,maxTotalNameBytes;
-    /** Threads for opening and for fused queries on the snapshot: 0 automatic, 1 only the caller, 2..4 at most that many. */
+    /** Threads for opening and for synchronous queries on the snapshot: 0 automatic, 1 only the caller, 2..4 at most that many. */
     public final int maxThreads;
     public ApkFdLimits(long ownedBytes,long maxSourceBytes,long maxArchiveBytes,long maxTotalArchiveBytes,
             long maxDexBytes,long maxTotalDexBytes,int maxEntries,long maxCentralDirectoryBytes,long maxTotalNameBytes){
