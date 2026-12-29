@@ -298,7 +298,7 @@ Response scan(const std::vector<Input>& inputs,const Limits& l,const dmg_fast_pl
     stage_timing.scan_ns=stage_ns(scan_start);
     auto wire_start=StageClock::now();
 #endif
-    std::unique_ptr<dmg_fast_results_v1,ResultDeleter> result(raw);if(status!=DMG_OK||!result)throw FastFailure(status==DMG_OK?DMG_INTERNAL_ERROR:status,failed,err);
+    std::unique_ptr<dmg_fast_results_v1,ResultDeleter> result(raw);if(status!=DMG_OK||!result)throw FastFailure(status==DMG_OK?static_cast<dmg_status>(DMG_INTERNAL_ERROR):status,failed,err);
     uint32_t count=0;if(dmg_fast_results_count_v1(raw,&count)!=DMG_OK)fail("fast result count");uint64_t own_rows=0;
     for(uint32_t rule=0;rule<count;++rule){dmg_fast_rule_info_v1 info{};if(dmg_fast_rule_info_get_v1(raw,rule,&info)!=DMG_OK)fail("fast rule result");add(own_rows,info.candidates_count,l.max_total_rows);}
     {std::lock_guard<std::mutex> lock(rows_mutex);add(rows,own_rows,l.max_total_rows);}

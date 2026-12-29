@@ -30,18 +30,35 @@
 //                             <resource-only.apk> <multidex.apk> <work-dir>
 #include "cache/scan_cache.hpp"
 #include "fast/native_apk_scan.hpp"
+#include "source/sha256.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <new>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <system_error>
 #include <vector>
+
+namespace {
+std::atomic<size_t> largest_allocation{0};
+}
+void* operator new(size_t size) {
+    auto largest = largest_allocation.load(std::memory_order_relaxed);
+    while (size > largest && !largest_allocation.compare_exchange_weak(largest, size, std::memory_order_relaxed)) {}
+    if (void* memory = std::malloc(size ? size : 1)) return memory;
+    throw std::bad_alloc();
+}
+void operator delete(void* memory) noexcept { std::free(memory); }
+void operator delete(void* memory, size_t) noexcept { std::free(memory); }
 
 namespace {
 
@@ -593,6 +610,45 @@ void truncated_record_is_a_miss(const fs::path& apk, const fs::path& root) {
     std::cout << "truncated-record: rejected and rebuilt\n";
 }
 
+// A record with a valid checksum can still declare more strings than it holds. The
+// count must be rejected before anything is allocated for it.
+void oversized_count_is_rejected_before_allocating(const fs::path& apk, const fs::path& root) {
+    const auto directory = fresh_directory(root, "oversized-count");
+    auto rules = standard_rules();
+    Baseline baseline;
+    const auto expected = baseline(one(apk));
+    Scanner scanner(directory, rules.views.data(), static_cast<uint32_t>(rules.views.size()));
+    same_outcome(scanner.scan(one(apk), source_limits(), scan_limits()), expected, "oversized count baseline");
+    fs::path record;
+    for (const auto& entry : fs::directory_iterator(directory))
+        if (entry.path().extension() == ".dmscan") record = entry.path();
+    check(!record.empty(), "record exists");
+    std::vector<uint8_t> bytes;
+    {
+        std::ifstream file(record, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    }
+    constexpr size_t payload_offset_field = 96, trailer = 64;
+    check(bytes.size() > payload_offset_field + 8 + trailer, "record has a section table");
+    size_t payload = 0;
+    for (size_t i = 0; i != 8; ++i) payload |= size_t(bytes[payload_offset_field + i]) << (8 * i);
+    check(payload < bytes.size() - trailer - 8, "payload offset is inside the record");
+    write_u32(bytes, payload + 4, Limits{}.max_text_units);
+    const auto digest = dexmeguviz::sha256(std::span<const uint8_t>(bytes).first(bytes.size() - trailer));
+    std::copy(digest.begin(), digest.end(), bytes.end() - trailer);
+    {
+        std::ofstream file(record, std::ios::binary | std::ios::trunc);
+        file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        check(bool(file), "write the forged record");
+    }
+    largest_allocation = 0;
+    same_outcome(scanner.scan(one(apk), source_limits(), scan_limits()), expected, "after oversized count");
+    check(scanner.statistics().rejected == 1, "an oversized count must be rejected");
+    check(scanner.statistics().rebuilds == 2, "an oversized count must force a rebuild");
+    check(largest_allocation < (size_t(64) << 20), "an oversized count must not drive an allocation");
+    std::cout << "oversized-count: rejected before allocating\n";
+}
+
 // A record shorter than the fixed header cannot even reach the checksum path.
 // It must still be treated as a miss AND removed, otherwise publish() sees the
 // name as taken ("already present") and the key degrades to a full scan forever.
@@ -764,6 +820,7 @@ int main(int argc, char** argv) {
         ruleset_and_limit_separation(reverse_deflate, work);
         damaged_record_is_a_miss(reverse_deflate, work);
         truncated_record_is_a_miss(reverse_deflate, work);
+        oversized_count_is_rejected_before_allocating(reverse_deflate, work);
         runt_record_is_discarded(reverse_deflate, work);
         read_only_never_publishes(reverse_deflate, work);
         read_only_never_deletes(reverse_deflate, work);

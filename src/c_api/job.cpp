@@ -63,7 +63,7 @@ void expand_worker(std::shared_ptr<JobState> job,size_t slot)noexcept{
     // check and the atomic success/aggregate commit. No batch is visible yet.
     {std::lock_guard admission(job->engine->admission);std::lock_guard lock(job->mutex);
         if(status==DMG_OK)status=guard([&]()->dmg_status{job->control.check();return DMG_OK;},&error);
-        info.total_methods=progress.total;info.visited_methods=progress.visited;info.execution_status=status==DMG_OK&&result_limit?DMG_BUDGET_EXCEEDED:status;
+        info.total_methods=progress.total;info.visited_methods=progress.visited;info.execution_status=status==DMG_OK&&result_limit?static_cast<dmg_status>(DMG_BUDGET_EXCEEDED):status;
         if(status==DMG_OK&&result_limit)info.reason=DMG_RESULT_LIMIT;
         info.candidates_count=status==DMG_OK?static_cast<uint32_t>(pending->rows.size()):0;
         finalize(info,*job->query,progress.scope_complete,progress.profile.unknown_rows,progress.scope_derived_unknown);

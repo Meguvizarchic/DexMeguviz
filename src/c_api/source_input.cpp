@@ -261,7 +261,7 @@ dmg_status dmg_snapshot_open_sources(dmg_engine* engine,const dmg_source_spec* s
             input.slot=slot;input.role=bounded(spec.role,"source");input.allow_no_dex=spec.allow_no_dex!=0;input.bytes=owned.size();
             input.digest=sha256<std::pmr::string>(owned,&e->source_resource);
             if(spec.expected_sha256&&bounded(spec.expected_sha256)!=input.digest)throw Stop{DMG_SOURCE_MISMATCH};input.expected_verified=spec.expected_sha256!=nullptr;
-            input.format=spec.format==DMG_INPUT_AUTO?(owned.size()>=2&&owned[0]=='P'&&owned[1]=='K'?DMG_INPUT_APK:DMG_INPUT_RAW_DEX):spec.format;
+            input.format=spec.format==DMG_INPUT_AUTO?(owned.size()>=2&&owned[0]=='P'&&owned[1]=='K'?uint32_t{DMG_INPUT_APK}:uint32_t{DMG_INPUT_RAW_DEX}):spec.format;
             input.content=input.format==DMG_INPUT_APK?"sha256:apk:v1:":"sha256:raw-dex:v1:";number(input.content,input.bytes);input.content+=':';input.content+=input.digest;
             if(input.format==DMG_INPUT_RAW_DEX){
                 if(dataset->sources.size()>=options->max_sources||owned.size()>max_dex_bytes-dex_bytes)throw BudgetExceeded();

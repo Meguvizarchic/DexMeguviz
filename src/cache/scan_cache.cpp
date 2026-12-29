@@ -99,6 +99,8 @@ struct Reader {
     uint32_t u32() { return static_cast<uint32_t>(take(4)); }
     uint64_t u64() { return take(8); }
     bool done() const { return at == bytes.size(); }
+    // Rejects a count before allocating for it: each item encodes at least width bytes.
+    void fits(uint64_t count, uint32_t width) const { require(count <= (bytes.size() - at) / width); }
 
     std::string frame(uint64_t cap) {
         const auto size = u64();
@@ -340,37 +342,6 @@ void put_wire_ascii(Bytes& out, const std::string& text) {
     out.insert(out.end(), text.begin(), text.end());
 }
 
-std::u16string wire_text(Reader& in) {
-    const auto units = in.u32();
-    require(units <= max_wire_text_units);
-    require(uint64_t(units) * 2 <= in.bytes.size() - in.at);
-    std::u16string text(units, u'\0');
-    for (auto& unit : text) {
-        unit = static_cast<char16_t>(in.bytes[in.at] | (in.bytes[in.at + 1] << 8));
-        in.at += 2;
-    }
-    return text;
-}
-
-// The wire prefixes ASCII with a u32 count (see put_wire_ascii), not the u64
-// frame used by the cache record itself.
-std::string wire_ascii(Reader& in, uint32_t cap) {
-    const auto size = in.u32();
-    require(size <= cap && size <= in.bytes.size() - in.at);
-    std::string text(reinterpret_cast<const char*>(in.bytes.data() + in.at), size);
-    in.at += size;
-    for (const char c : text)
-        if (static_cast<unsigned char>(c) > 0x7f) throw BadRecord{};
-    return text;
-}
-
-struct WireBudget { uint64_t rows = 0, calls = 0, text = 0; };
-void account(WireBudget& budget, const std::u16string& text, const Limits& limits) {
-    if (budget.text > limits.max_text_units || text.size() > limits.max_text_units - budget.text)
-        throw BadRecord{};
-    budget.text += text.size();
-}
-
 // --- pooled record payload ------------------------------------------------
 // The DAP1 wire repeats owner/name/prototype for every row and every call. A
 // 33-DEX APK produces ~66k rows, so a verbatim wire copy is ~52 MB and reading
@@ -495,6 +466,7 @@ ScanOutcome read_model(std::span<const uint8_t> bytes, const Limits& limits,
     require(in.u32() == model_version);
     const auto pool_size = in.u32();
     require(pool_size <= limits.max_text_units);
+    in.fits(pool_size, 8);
     std::vector<std::u16string> pool(pool_size + 1);
     for (uint32_t i = 1; i <= pool_size; ++i) pool[i] = in.text16(limits.max_text_units);
     const auto lookup = [&](uint32_t id) -> const std::u16string& {
@@ -516,8 +488,8 @@ ScanOutcome read_model(std::span<const uint8_t> bytes, const Limits& limits,
     }
     const auto sources = in.u32();
     require(sources <= 65536);
+    in.fits(sources, 44);
     outcome.ordered.resize(sources);
-    WireBudget budget;
     for (auto& item : outcome.ordered) {
         auto& source = item.source;
         source.input_index = in.u32();
@@ -552,6 +524,7 @@ ScanOutcome read_model(std::span<const uint8_t> bytes, const Limits& limits,
             rows_seen += rows;
             require(rule.relation == 0 || rule.relation == 1);
             if (rule.relation == 1) {
+                in.fits(rows, 20);
                 rule.classes.resize(rows);
                 for (auto& row : rule.classes) {
                     row.local_index = in.u32();
@@ -562,6 +535,7 @@ ScanOutcome read_model(std::span<const uint8_t> bytes, const Limits& limits,
                 }
                 continue;
             }
+            in.fits(rows, 32);
             rule.methods.resize(rows);
             for (auto& row : rule.methods) {
                 row.method_ref = in.u32();
@@ -575,6 +549,7 @@ ScanOutcome read_model(std::span<const uint8_t> bytes, const Limits& limits,
                 require(calls <= 100000);
                 require(calls_seen <= limits.max_calls && calls <= limits.max_calls - calls_seen);
                 calls_seen += calls;
+                in.fits(calls, 36);
                 row.calls.resize(calls);
                 for (auto& call : row.calls) {
                     call.pc = in.u32();
@@ -599,138 +574,8 @@ ScanOutcome read_model(std::span<const uint8_t> bytes, const Limits& limits,
         if (outcome.compressed_bytes > UINT64_MAX - row.compressed_bytes) throw BadRecord{};
         outcome.compressed_bytes += row.compressed_bytes;
     }
-    // Reserved: proves the encoded budget counters were not exceeded. The
-    // text budget is intentionally not enforced on read: the pool stores each
-    // distinct string once, while max_text_units bounds the expanded wire.
-    (void)budget;
-    return outcome;
-}
-
-std::vector<RuleRow> decode_qfd(Reader& in, const Limits& limits, WireBudget& budget) {
-    require(in.u32() == 0x31514644u);
-    const auto count = in.u32();
-    require(count <= limits.max_rules);
-    std::vector<RuleRow> rules(count);
-    for (auto& rule : rules) {
-        rule.relation = in.u32();
-        rule.execution_status = in.u32();
-        rule.unknown_rows = in.u32();
-        rule.result_limit = in.u32();
-        rule.caller_asserted_exhaustive = in.u32();
-        rule.coverage = DMG_COVERAGE_PARTIAL;
-        rule.selected_methods_visited = in.u64();
-        rule.selected_bodies_decoded = in.u64();
-        rule.class_defs_visited = in.u64();
-        rule.query_id = wire_ascii(in, 1024);
-        const auto rows = in.u32();
-        require(rows <= 65536);
-        if (budget.rows > limits.max_rows || rows > limits.max_rows - budget.rows) throw BadRecord{};
-        budget.rows += rows;
-        rule.candidates_count = rows;
-        require(rule.relation == 0 || rule.relation == 1);
-        if (rule.relation == 1) {
-            for (uint32_t i = 0; i != rows; ++i) {
-                ClassRow row;
-                row.local_index = in.u32();
-                row.type_index = in.u32();
-                row.definition_offset = in.u32();
-                row.access_flags = in.u32();
-                row.descriptor = wire_text(in);
-                account(budget, row.descriptor, limits);
-                rule.classes.push_back(std::move(row));
-            }
-            continue;
-        }
-        for (uint32_t i = 0; i != rows; ++i) {
-            MethodRow row;
-            row.method_ref = in.u32();
-            row.access_flags = in.u32();
-            row.declaration_offset = in.u32();
-            row.code_offset = in.u32();
-            row.owner = wire_text(in);
-            row.name = wire_text(in);
-            row.prototype = wire_text(in);
-            account(budget, row.owner, limits);
-            account(budget, row.name, limits);
-            account(budget, row.prototype, limits);
-            const auto calls = in.u32();
-            require(calls <= 100000);
-            if (budget.calls > limits.max_calls || calls > limits.max_calls - budget.calls) throw BadRecord{};
-            budget.calls += calls;
-            row.calls.reserve(calls);
-            for (uint32_t k = 0; k != calls; ++k) {
-                CallRow call;
-                call.pc = in.u32();
-                call.target_ref = in.u32();
-                call.extra_proto = in.u32();
-                call.opcode = in.u32();
-                call.reference_kind = in.u32();
-                call.owner = wire_text(in);
-                call.name = wire_text(in);
-                call.prototype = wire_text(in);
-                call.extra_prototype = wire_text(in);
-                account(budget, call.owner, limits);
-                account(budget, call.name, limits);
-                account(budget, call.prototype, limits);
-                account(budget, call.extra_prototype, limits);
-                row.calls.push_back(std::move(call));
-            }
-            rule.methods.push_back(std::move(row));
-        }
-    }
-    return rules;
-}
-
-ScanOutcome decode_wire(std::span<const uint8_t> bytes, const Limits& limits,
-                        const std::vector<std::u16string>& slots, uint32_t expected_rules) {
-    Reader in{bytes};
-    require(in.u32() == 0x31415044u);
-    const auto inputs = in.u32();
-    require(inputs == slots.size());
-    ScanOutcome outcome;
-    outcome.inputs.resize(inputs);
-    for (uint32_t i = 0; i != inputs; ++i) {
-        auto& row = outcome.inputs[i];
-        row.slot = slots[i];
-        row.sources = in.u32();
-        row.archive_bytes = in.u64();
-        row.dex_bytes = in.u64();
-        row.compressed_bytes = in.u64();
-    }
-    const auto sources = in.u32();
-    require(sources <= 65536);
-    outcome.ordered.resize(sources);
-    WireBudget budget;
-    for (auto& item : outcome.ordered) {
-        auto& source = item.source;
-        source.input_index = in.u32();
-        source.central_index = in.u32();
-        source.ordinal = in.u32();
-        source.size = in.u64();
-        source.compressed_size = in.u64();
-        source.crc = in.u32();
-        require(source.input_index < inputs);
-        source.slot = slots[source.input_index];
-        item.matched_sha256 = wire_ascii(in, 64);
-        const auto inner = in.u32();
-        require(inner <= in.bytes.size() - in.at);
-        Reader block{in.bytes.subspan(in.at, inner)};
-        in.at += inner;
-        item.rules = decode_qfd(block, limits, budget);
-        require(block.done());
-        require(item.rules.size() == expected_rules);
-    }
-    require(in.done());
-    // Totals are derived, not stored twice, so the model cannot disagree with
-    // the per-input rows it was decoded from.
-    for (const auto& row : outcome.inputs) {
-        if (outcome.archive_bytes > UINT64_MAX - row.archive_bytes) throw BadRecord{};
-        outcome.archive_bytes += row.archive_bytes;
-        if (outcome.dex_bytes > UINT64_MAX - row.dex_bytes) throw BadRecord{};
-        outcome.dex_bytes += row.dex_bytes;
-        if (outcome.compressed_bytes > UINT64_MAX - row.compressed_bytes) throw BadRecord{};
-        outcome.compressed_bytes += row.compressed_bytes;
-    }
+    // The summed text limit is intentionally not enforced on read: the pool stores
+    // each distinct string once, while max_text_units bounds the expanded wire.
     return outcome;
 }
 
@@ -1055,7 +900,7 @@ Scanner::Scanner(std::filesystem::path directory, const dmg_fast_rule_v1* rules,
     dmg_error error{};
     const auto status = dmg_fast_compile_v1(rules, rule_count, &impl_->plans, &failed, &error);
     if (status != DMG_OK || !impl_->plans)
-        throw CompileFailure(status == DMG_OK ? DMG_INTERNAL_ERROR : status, failed, error);
+        throw CompileFailure(status == DMG_OK ? static_cast<dmg_status>(DMG_INTERNAL_ERROR) : status, failed, error);
 }
 
 Scanner::~Scanner() = default;

@@ -66,9 +66,9 @@ struct InvokeWitness { uint32_t pc,index,extra_proto;uint8_t opcode;instructions
 struct StringWitness { uint32_t pc,index;uint8_t opcode; };
 struct MatchedMethod {
     Row row;
-    std::vector<InvokeWitness> witnesses;
-    std::vector<StringWitness> string_witnesses;
-    std::vector<InvokeWitness> all_invokes;
+    std::vector<InvokeWitness> witnesses{};
+    std::vector<StringWitness> string_witnesses{};
+    std::vector<InvokeWitness> all_invokes{};
 };
 // On-demand body facts: instruction width stepping plus invoke/string reference
 // extraction. It is NOT a verifier. It checks the header shape, instruction
@@ -248,7 +248,7 @@ struct Reader {
         if(incoming>registers||!code_units||code_units>max_code_units)return false;
         const uint64_t start=uint64_t(code_offset)+16;
         if(!require_range(start,uint64_t(code_units)*2))return false;
-        const auto unit=[&](uint32_t pc){const uint64_t at=start+uint64_t(pc)*2;return uint16_t(b[at])|uint16_t(uint16_t(b[at+1])<<8);};
+        const auto unit=[&](uint32_t pc){const uint64_t at=start+uint64_t(pc)*2;return static_cast<uint16_t>(b[at]|(b[at+1]<<8));};
         const auto pair=[&](uint32_t pc){const uint64_t at=start+uint64_t(pc)*2;return uint32_t(b[at])|(uint32_t(b[at+1])<<8)|(uint32_t(b[at+2])<<16)|(uint32_t(b[at+3])<<24);};
         const auto signed_pair=[&](uint32_t pc){return int32_t(pair(pc));};
         const auto code_range=[&](uint32_t pc,uint64_t width){return !(pc>code_units||width>uint64_t(code_units)-pc);};
@@ -568,7 +568,7 @@ struct Reader {
         std::vector<uint8_t> active(queries.size()),candidates(queries.size()),unknown(queries.size());
         BodyScratch body_scratch;
         for(uint32_t c=0;c<classes.size;++c){const auto at=uint64_t(classes.offset)+uint64_t(c)*32;const auto owner=u32(at),data=u32(at+24);
-            std::fill(active.begin(),active.end(),0);bool any=false;
+            std::fill(active.begin(),active.end(),uint8_t{0});bool any=false;
             // Owner first: an exact predicate compares the class_def type index, so the
             // class descriptor is only decoded when some lane needs text matching.
             std::u16string owner_name;bool owner_loaded=false;
@@ -588,7 +588,7 @@ struct Reader {
                 if(g<2){if(id>=fields.size)fail("field index");continue;}
                 const auto code=leb(cursor);if(id>=methods.size)fail("method index");const auto method_at=uint64_t(methods.offset)+uint64_t(id)*8;
                 if(u16(method_at)!=owner)fail("method owner mismatch");const auto proto=u16(method_at+2);const auto name_index=u32(method_at+4);
-                const Row row{id,flags,static_cast<uint32_t>(declaration),code};std::fill(candidates.begin(),candidates.end(),0);std::fill(unknown.begin(),unknown.end(),0);
+                const Row row{id,flags,static_cast<uint32_t>(declaration),code};std::fill(candidates.begin(),candidates.end(),uint8_t{0});std::fill(unknown.begin(),unknown.end(),uint8_t{0});
                 uint32_t demand=0;
                 for(size_t i=0;i<queries.size();++i)if(active[i]&&!out.rules[i].error&&!out.rules[i].result_limit){
                     auto& result=out.rules[i];++result.visited_methods;const auto& q=queries[i];const auto& f=q.method;
@@ -639,7 +639,7 @@ struct Reader {
                             if(!found){yes=false;break;}
                         }
                         if(!yes)continue;
-                        for(const auto id:prepared[i].strings){bool found=false;for(const auto& use:string_uses)if(use.string_index==id){match.string_witnesses.push_back({use.pc,use.string_index,use.opcode});found=true;break;}
+                        for(const auto string_id:prepared[i].strings){bool found=false;for(const auto& use:string_uses)if(use.string_index==string_id){match.string_witnesses.push_back({use.pc,use.string_index,use.opcode});found=true;break;}
                             if(!found){yes=false;break;}}
                         if(!yes)continue;
                         if(unknown[i]){++result.unknown_rows;continue;}

@@ -96,8 +96,8 @@ void dmg_snapshot_close(dmg_snapshot* s){if(s)s->closed.store(true,std::memory_o
 void dmg_snapshot_release(dmg_snapshot* s){if(s&&s->references.fetch_sub(1,std::memory_order_acq_rel)==1)destroy(s);}
 dmg_status dmg_snapshot_get_info(const dmg_snapshot* s,dmg_snapshot_info* out){if(!s||!out)return DMG_INVALID_ARGUMENT;if(s->dataset->sources.size()!=1)return DMG_UNSUPPORTED;fill_info(*s->dataset->sources[0],out,s->dataset->snapshot_id.c_str());return DMG_OK;}
 dmg_status dmg_snapshot_get_overview(const dmg_snapshot* s,dmg_snapshot_overview* out){if(!s||!out)return DMG_INVALID_ARGUMENT;fill_overview(*s->dataset,out);return DMG_OK;}
-dmg_status dmg_snapshot_get_input_info(const dmg_snapshot* s,uint32_t i,dmg_input_info* out){return s?fill_input(*s->dataset,i,out):DMG_INVALID_ARGUMENT;}
-dmg_status dmg_snapshot_get_source_info(const dmg_snapshot* s,uint32_t i,dmg_source_info* out){return s?fill_source(*s->dataset,i,out):DMG_INVALID_ARGUMENT;}
+dmg_status dmg_snapshot_get_input_info(const dmg_snapshot* s,uint32_t i,dmg_input_info* out){return s?fill_input(*s->dataset,i,out):static_cast<dmg_status>(DMG_INVALID_ARGUMENT);}
+dmg_status dmg_snapshot_get_source_info(const dmg_snapshot* s,uint32_t i,dmg_source_info* out){return s?fill_source(*s->dataset,i,out):static_cast<dmg_status>(DMG_INVALID_ARGUMENT);}
 dmg_status dmg_snapshot_copy_symbol_text_v1(const dmg_snapshot* s,uint32_t source_index,uint32_t kind,uint32_t index,uint64_t max_units,uint16_t* out,uint64_t capacity,uint64_t* length){
     if(length)*length=0;
     return guard([&]()->dmg_status{
@@ -130,10 +130,10 @@ dmg_status dmg_snapshot_get_source_bytes_v1(const dmg_snapshot* s,uint32_t i,uin
     return guard([&]()->dmg_status{if(!s||!out||!size||!max_bytes)return DMG_INVALID_ARGUMENT;if(s->closed.load(std::memory_order_acquire))return DMG_CLOSED;admit(s->owner);if(i>=s->dataset->sources.size())return DMG_INVALID_ARGUMENT;const auto bytes=s->dataset->sources[i]->view();if(bytes.size()>max_bytes)return DMG_BUDGET_EXCEEDED;*out=bytes.data();*size=bytes.size();return DMG_OK;});
 }
 dmg_status dmg_snapshot_check_dex_checksums_v1(const dmg_snapshot* s,uint32_t i,uint64_t max_bytes,dmg_dex_checksums_v1* out,uint32_t size){
-    return s?check_dex_checksums(*s->dataset,i,max_bytes,out,size):DMG_INVALID_ARGUMENT;
+    return s?check_dex_checksums(*s->dataset,i,max_bytes,out,size):static_cast<dmg_status>(DMG_INVALID_ARGUMENT);
 }
 dmg_status dmg_result_check_dex_checksums_v1(const dmg_result* r,uint32_t i,uint64_t max_bytes,dmg_dex_checksums_v1* out,uint32_t size){
-    return r?check_dex_checksums(*r->dataset,i,max_bytes,out,size):DMG_INVALID_ARGUMENT;
+    return r?check_dex_checksums(*r->dataset,i,max_bytes,out,size):static_cast<dmg_status>(DMG_INVALID_ARGUMENT);
 }
 dmg_status dmg_query_compile_methods(dmg_engine* e,const dmg_method_query* input,dmg_query** out,dmg_error* error){
     if(out)*out=nullptr;return guard([&]()->dmg_status{if(!e||!input||!out)return DMG_INVALID_ARGUMENT;admit(e->owner);*out=handle<dmg_query>(e->owner,compile(e->owner,*input));return DMG_OK;},error);
@@ -151,8 +151,8 @@ void dmg_result_release(dmg_result* r){if(r&&r->references.fetch_sub(1,std::memo
 dmg_status dmg_result_get_info(const dmg_result* r,dmg_result_info* out){if(!r||!out)return DMG_INVALID_ARGUMENT;if((r->query->plan->relation!=query::Relation::method_defs||r->query->plan->relation_root!=query::none))return DMG_UNSUPPORTED;*out=r->info;return DMG_OK;}
 dmg_status dmg_result_get_source(const dmg_result* r,dmg_snapshot_info* out){if(!r||!out)return DMG_INVALID_ARGUMENT;if(r->dataset->sources.size()!=1)return DMG_UNSUPPORTED;fill_info(*r->dataset->sources[0],out,r->dataset->snapshot_id.c_str());return DMG_OK;}
 dmg_status dmg_result_get_overview(const dmg_result* r,dmg_snapshot_overview* out){if(!r||!out)return DMG_INVALID_ARGUMENT;fill_overview(*r->dataset,out);return DMG_OK;}
-dmg_status dmg_result_get_input_info(const dmg_result* r,uint32_t i,dmg_input_info* out){return r?fill_input(*r->dataset,i,out):DMG_INVALID_ARGUMENT;}
-dmg_status dmg_result_get_source_info(const dmg_result* r,uint32_t i,dmg_source_info* out){return r?fill_source(*r->dataset,i,out):DMG_INVALID_ARGUMENT;}
+dmg_status dmg_result_get_input_info(const dmg_result* r,uint32_t i,dmg_input_info* out){return r?fill_input(*r->dataset,i,out):static_cast<dmg_status>(DMG_INVALID_ARGUMENT);}
+dmg_status dmg_result_get_source_info(const dmg_result* r,uint32_t i,dmg_source_info* out){return r?fill_source(*r->dataset,i,out):static_cast<dmg_status>(DMG_INVALID_ARGUMENT);}
 dmg_status dmg_result_get_origin(const dmg_result* r,uint32_t i,dmg_source_info* out){if(r&&r->query->plan->contains_expand)return DMG_UNSUPPORTED;if(!r||i>=r->rows.size())return DMG_INVALID_ARGUMENT;return fill_source(*r->dataset,r->rows[i].source_index,out);}
 dmg_status dmg_result_get_method(const dmg_result* r,uint32_t i,dmg_method_row* out){if(r&&r->query->plan->contains_expand)return DMG_UNSUPPORTED;
     if(!r||!out||i>=r->rows.size())return DMG_INVALID_ARGUMENT;if((r->query->plan->relation!=query::Relation::method_defs||r->query->plan->relation_root!=query::none))return DMG_UNSUPPORTED;const auto& m=r->rows[i];

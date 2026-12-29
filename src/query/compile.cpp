@@ -601,7 +601,7 @@ private:
                 keys(v,{u"type",u"visibility",u"element"});const auto descriptor=text(required(v,u"type"));
                 if(!dex_names::class_descriptor(descriptor,40))invalid("annotation type must be a valid class descriptor");
                 const auto type_index=pattern(required(v,u"type"));uint32_t visibility=0,element_index=none,int_bits=0,string_index=none;
-                if(auto value=optional(v,u"visibility")){const auto x=integer(*value);if(x>2)invalid("invalid annotation visibility");visibility=x+1;}
+                if(auto level=optional(v,u"visibility")){const auto x=integer(*level);if(x>2)invalid("invalid annotation visibility");visibility=x+1;}
                 if(auto element=optional(v,u"element")){
                     keys(*element,{u"name",u"int",u"string"});const auto name_text=text(required(*element,u"name"));if(!dex_names::member_name(name_text,40))invalid("annotation element name invalid");
                     element_index=pattern(required(*element,u"name"));const auto* integer_value=optional(*element,u"int");const auto* string_value=optional(*element,u"string");

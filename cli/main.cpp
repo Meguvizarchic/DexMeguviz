@@ -823,7 +823,7 @@ int run(int argc, char** argv) {
     const auto query_json = (args.command == "query" || args.command == "explain") ? read_file(args.query_path, 65536) : std::vector<uint8_t>{};
     const auto sql_bytes=args.command=="sql"?read_file(args.sql_path,65536):std::vector<uint8_t>{};
     const auto parameter_bytes=args.command=="sql"&&!args.params_path.empty()?read_file(args.params_path,65536):std::vector<uint8_t>{};
-    const auto source_prepare_start=std::chrono::steady_clock::now();
+    [[maybe_unused]] const auto source_prepare_start=std::chrono::steady_clock::now();
     dmg_engine_options engine_options{};
     engine_options.struct_size = sizeof(engine_options); engine_options.abi_version = DMG_ABI_VERSION;
     engine_options.owned_bytes_limit = args.owned_budget;

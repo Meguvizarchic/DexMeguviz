@@ -113,7 +113,7 @@ struct Translation {
         return std::move(spec);
     }
 };
-struct Compiled {fast::QuerySpec spec;std::string query_id;bool class_rule=false;uint32_t class_limit=0;std::vector<std::vector<fast::TextFilter>> class_groups;};
+struct Compiled {fast::QuerySpec spec;std::string query_id;bool class_rule=false;uint32_t class_limit=0;std::vector<std::vector<fast::TextFilter>> class_groups{};};
 void class_node(const query::Plan& plan,uint32_t index,std::vector<std::vector<fast::TextFilter>>& groups){
     if(index>=plan.nodes.size())unsupported("invalid class predicate");const auto& n=plan.nodes[index];
     if(n.kind==query::Kind::yes)return;

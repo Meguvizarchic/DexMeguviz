@@ -28,13 +28,14 @@ inline void validate_entity_relation(query::Relation kind){
     switch(kind){
     case query::Relation::method_defs:case query::Relation::class_defs:case query::Relation::field_defs:
     case query::Relation::method_refs:case query::Relation::field_refs:case query::Relation::string_values:case query::Relation::type_refs:return;
+        default:break;
     }
     throw query::Error(query::ErrorCode::unsupported,"unsupported entity relation");
 }
 inline uint32_t relation_size(const Facts& f,query::Relation kind){
     switch(kind){case query::Relation::method_defs:return static_cast<uint32_t>(f.methods.size());case query::Relation::class_defs:return static_cast<uint32_t>(f.class_definitions.size());
     case query::Relation::field_defs:return static_cast<uint32_t>(f.field_definitions.size());case query::Relation::method_refs:return static_cast<uint32_t>(f.method_refs.size());
-    case query::Relation::field_refs:return static_cast<uint32_t>(f.field_refs.size());case query::Relation::string_values:return static_cast<uint32_t>(f.strings.size());case query::Relation::type_refs:return static_cast<uint32_t>(f.types.size());}
+    case query::Relation::field_refs:return static_cast<uint32_t>(f.field_refs.size());case query::Relation::string_values:return static_cast<uint32_t>(f.strings.size());case query::Relation::type_refs:return static_cast<uint32_t>(f.types.size());default:break;}
     throw query::Error(query::ErrorCode::unsupported,"unsupported entity relation");
 }
 inline EntityView entity(const SourceView& source,query::Relation kind,uint32_t ordinal){
