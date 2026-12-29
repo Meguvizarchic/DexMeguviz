@@ -421,6 +421,46 @@ int main(int argc,char** argv){try{
    fused(rules,varied,{},0);
    for(auto& plan:varied_plans){const auto original=plan.max_work;for(uint64_t limit=1;limit<=120;++limit){plan.max_work=limit;fused(rules,varied,{},0,limit%8==0);}plan.max_work=original;}
   }
+  // Rules whose first body condition fails are rejected together after one decode.
+  // Cover each kind of call, bodyless methods, lengths that match or not, conditions
+  // before and after the first one, and every budget boundary around them.
+  {
+   const std::string leading[]={
+    R"({"invokes":{"all":[{"name":"absent-name"}]}})",R"({"invokes":{"all":[{"name":"sink"}]}})",R"({"invokes":{"all":[{"name":"sinK"}]}})",
+    R"({"invokes":{"all":[{"param_count":7}]}})",R"({"invokes":{"all":[{"param_count":{"min":0,"max":9}}]}})",
+    R"({"invokes":{"all":[{"owner":"Labsent/Owner;","name":"sink"}]}})",R"({"invokes":{"all":[{"owner":{"op":"prefix","value":"Labsent/long/enough/to/exceed/every/name/"}}]}})",
+    R"({"invokes":{"all":[{"owner":{"op":"contains","value":"absent"}}]}})",R"({"invokes":{"all":[{"prototype":"(JJJ)J"}]}})",R"({"invokes":{"all":[{"return_type":"Labsent;"}]}})",
+    R"({"invokes":{"all":[{"name":{"op":"exact","value":"SINK","ascii_case_insensitive":true}}]}})",
+    R"({"invokes":{"all":[{"reference_kind":"method","name":"absent-name"}]}})",R"({"invokes":{"all":[{"reference_kind":"method_and_proto"}]}})",R"({"invokes":{"all":[{"reference_kind":"call_site"}]}})",
+    R"({"invokes":{"any":[{"name":"absent-name"},{"name":"sink"}]}})",R"({"invokes":{"all":[{"name":"absent-name"},{"name":"sink"}]}})",R"({"invokes":{"all":[{"name":"sink"},{"name":"absent-name"}]}})",
+    R"({"not":{"invokes":{"all":[{"name":"absent-name"}]}}})",
+    R"({"using_strings":{"all":["used-string"]}})",R"({"using_strings":{"all":["absent-from-pool"]}})",R"({"using_strings":{"all":["uses"]}})",R"({"using_strings":{"all":["uses","used-string"]}})",
+    R"({"using_strings":{"all":[{"op":"contains","value":"absent"}]}})",R"({"using_strings":{"all":["used-string"]},"invokes":{"all":[{"name":"absent-name"}]}})",
+    R"({"name":"uses","invokes":{"all":[{"name":"absent-name"}]}})",R"({"name":"uses","return_type":"J","invokes":{"all":[{"name":"absent-name"}]}})",
+    R"({"param_count":{"min":0,"max":9},"invokes":{"all":[{"name":"absent-name"}]}})",R"({"owner":{"op":"prefix","value":"L"},"param_count":{"min":0,"max":9},"using_strings":{"all":["uses"]}})",
+    // Prefixes that match, and parameter counts on both sides of their limits.
+    R"({"invokes":{"all":[{"owner":{"op":"prefix","value":"L"}}]}})",R"({"invokes":{"all":[{"name":{"op":"prefix","value":"si"}}]}})",
+    R"({"invokes":{"all":[{"param_count":0}]}})",R"({"invokes":{"all":[{"param_count":1}]}})",R"({"invokes":{"all":[{"param_count":2}]}})",R"({"invokes":{"all":[{"param_count":{"min":1,"max":9}}]}})",
+    R"({"all":[{"param_count":{"min":0,"max":9}},{"all":[{"param_count":{"min":0,"max":8}},{"invokes":{"all":[{"name":"absent-name"}]}}]}]})",
+    R"({"flags_contains":8,"invokes":{"all":[{"name":"absent-name"}]}})",R"({"all":[{"invokes":{"all":[{"name":"absent-name"}]}},{"param_count":0}]})",
+    R"({"all":[{"all":[{"param_count":{"min":0,"max":9}},{"invokes":{"all":[{"name":"absent-name"}]}}]}]})"};
+   std::vector<query::Plan> leading_plans;for(const auto& where:leading)leading_plans.push_back(compile(R"({"schema_version":1,"relation":"method_defs","where":)"+where+"}"));
+   // One fused batch holds at most 32 rules.
+   std::array<std::vector<const query::Plan*>,2> groups;for(size_t i=0;i<leading_plans.size();++i)groups[i%2].push_back(&leading_plans[i]);
+   for(const char* name:{"method_facts/method-uses.dex","method_facts/invoke-domains-038.dex","use_relations/two-invokes.dex","use-stream-v9/two-methods.dex","use-stream-v9/later-corrupt.dex","use_relations/valid-then-corrupt.dex","reverse-join-poly-two-proto.dex","extended/shared-items.dex"}){
+    const auto code_bytes=read(std::filesystem::path(argv[1])/"generated"/name);const auto code_metadata=read_metadata(code_bytes);
+    std::array<reference::SourceView,2> code_sources{{{0,0,&code_metadata,code_bytes},{1,1,&metadata,bytes}}};const reference::DatasetView code_data{code_sources,slots,true};
+    for(const auto& rules:groups){fused(rules,code_data,{},0);fused({rules.rbegin(),rules.rend()},code_data,cache_bytes,1000000);}
+    // Every rule is compared with its own scalar run, so all of them can share a limit.
+    const auto original=leading_plans[0].max_work;
+    for(uint64_t limit=1;limit<=170;++limit){for(auto& plan:leading_plans)plan.max_work=limit;for(const auto& rules:groups)fused(rules,code_data,{},0,limit%16==0);}
+    for(auto& plan:leading_plans)plan.max_work=original;
+    // One limited rule must not disturb the others that use the same decode.
+    if(name==std::string_view("method_facts/invoke-domains-038.dex"))for(size_t i=0;i<leading_plans.size();++i){
+     for(uint64_t limit=1+i%3;limit<=170;limit+=3){leading_plans[i].max_work=limit;fused(groups[i%2],code_data,{},0,false);}
+     leading_plans[i].max_work=original;}
+   }
+  }
   // Screening tables and the decode buffer are optional storage: failing exactly
   // those requests must leave every rule with its scalar outcome.
   std::vector<const query::Plan*> metadata_only;for(auto& plan:keyed_plans)if(!plan.demand_mask)metadata_only.push_back(&plan);
@@ -445,6 +485,7 @@ int main(int argc,char** argv){try{
   for(auto keys:{metadata.prototypes.size(),metadata.types.size()})
    CHECK(optional_storage(metadata_only,keys*(metadata_only.size()+2)*sizeof(uint32_t),alignof(uint32_t))>=data.sources.size());
   CHECK(optional_storage(shareable,size_t{128}<<10,alignof(std::byte))==data.sources.size());
+  CHECK(optional_storage(shareable,metadata.method_refs.size()*sizeof(uint32_t),alignof(uint32_t))>=data.sources.size());
   // Scanning ahead needs more memory than the serial scan. When a shared budget cannot
   // hold it, rules fall back to the serial scan; none may leak or report altered rows.
   {

@@ -269,6 +269,8 @@ public:
         proof.back().code_units=units;
         return evaluate(predicate);
     }
+    // The string pool index of an exact text, -1 when absent, -2 before its first lookup.
+    int64_t known_id(uint32_t text)const noexcept{return exact_ids[text];}
     std::pmr::vector<Witness> proof;
 private:
     const SourceView& source;const Facts& facts;const query::Plan& plan;Work& work;std::pmr::memory_resource* memory;
@@ -618,7 +620,7 @@ class MetadataScreen {
 public:
     static constexpr size_t max_lanes=32,max_table_bytes=size_t{4}<<20;
     MetadataScreen(const SourceView& source,size_t lanes,std::pmr::memory_resource* memory):
-        source(source),facts(*source.facts),stride(lanes+2),tables{Table(memory),Table(memory)}{}
+        source(source),facts(*source.facts),stride(lanes+2),tables{Table(memory),Table(memory)},calls(memory){}
     void add(size_t lane,const query::Plan& plan,Evaluator& evaluator){
         std::span<const uint32_t> items;
         if(key(plan,plan.root)!=no_key||exact_name(plan,plan.root)){items={&plan.root,1};base[lane]=1;}
@@ -637,28 +639,35 @@ public:
             if(flat)flattened[kind][lane]={first,step_count-first};else step_count=first;
             if(!run&&kind==owner_key)owner_first|=bit;
         }
+        while(at<items.size()&&plan.nodes[items[at]].demand_mask)++at;
+        if(at==items.size())add_lead(lane,plan);
         evaluators[lane]=&evaluator;
     }
     // The tables are optional: without memory for them only names reject methods.
     void prepare(){
         if(facts.methods.empty()){disable();return;}
+        if(calling){
+            // Call instructions name their method with 16 bits.
+            try{calls.resize(std::min(facts.method_refs.size(),size_t{1}<<16),UINT32_MAX);}catch(const std::bad_alloc&){}
+            if(calls.empty()){leading&=~calling;calling=0;}
+        }
         const std::array<size_t,2> keys{facts.prototypes.size(),facts.types.size()};
         for(size_t kind=0;kind<2;++kind)if(used[kind]&&keys[kind]>max_table_bytes/sizeof(uint32_t)/stride){disable();return;}
         try{for(size_t kind=0;kind<2;++kind)if(used[kind])tables[kind].resize(keys[kind]*stride);}
         catch(const std::bad_alloc&){disable();for(auto& table:tables){table.clear();table.shrink_to_fit();}}
     }
-    void disable()noexcept{screened=named;}
+    void disable()noexcept{screened=named;leading&=~(used[0]|used[1]);}
     // room holds each rule's remaining work; a rule without enough of it is not
     // rejected here and fails at its ordinary position.
     uint32_t reject(uint32_t ordinal,uint32_t live,std::array<uint64_t,max_lanes>& room){
-        live&=screened;if(!live)return 0;
+        name_passed=0;live&=screened;if(!live)return 0;
         const auto& ref=facts.method_refs[facts.methods[ordinal].method_index];
         uint32_t rejected=0,open=live;
         if(auto left=live&named){
             const std::u16string_view name=facts.strings[ref.name];
             for(;left;left&=left-1){
                 const auto lane=static_cast<unsigned>(std::countr_zero(left));const uint32_t bit=uint32_t{1}<<lane;
-                const auto compared=compare(names[lane],name,false);name_work[lane]=1+compared.work;if(compared.matched)continue;
+                const auto compared=compare(names[lane],name,false);name_work[lane]=1+compared.work;if(compared.matched){name_passed|=bit;continue;}
                 open&=~bit;const uint64_t cost=uint64_t{base[lane]}+name_work[lane];if(cost>room[lane])continue;
                 room[lane]-=cost;rejected|=bit;
             }
@@ -674,8 +683,84 @@ public:
         }
         return rejected;
     }
+    // For rules that passed every metadata condition: reject those whose first body
+    // condition plainly fails. Matches and anything unclear take the ordinary path.
+    uint32_t reject_bodies(uint32_t ordinal,uint32_t open,std::array<uint64_t,max_lanes>& room,std::span<FusedMethodLane> lanes,SharedMethodFacts& shared){
+        open&=leading&(name_passed|~named);if(!open)return 0;
+        const auto& ref=facts.method_refs[facts.methods[ordinal].method_index];
+        std::array<const uint32_t*,2> rows{};
+        if(open&used[prototype_key])rows[prototype_key]=row(prototype_key,ref.type,ordinal,open);
+        if(open&used[owner_key])rows[owner_key]=row(owner_key,ref.owner,ordinal,open);
+        uint32_t rejected=0,loud=0;bool scanned=false;
+        for(auto left=open;left;left&=left-1){
+            const auto lane=static_cast<unsigned>(std::countr_zero(left));const uint32_t bit=uint32_t{1}<<lane;const auto& lead=leads[lane];
+            uint64_t cost=lead.work;if(named&bit)cost+=name_work[lane];bool passed=true;
+            for(size_t kind=0;kind<2;++kind)if(used[kind]&bit){if((rows[kind][0]&bit)||!(rows[kind][1]&bit))passed=false;else cost+=rows[kind][2+lane];}
+            if(!passed||cost>room[lane])continue;
+            int64_t id=-2;
+            if(lead.exact){
+                id=evaluators[lane]->known_id(lead.text);if(id==-2)continue;
+                if(id==-1){room[lane]-=cost;rejected|=bit;continue;}
+            }
+            const dexmeguviz::facts::MethodFacts* body=nullptr;
+            try{body=shared.get(source,ordinal,lanes[lane].plan->demand_mask,room[lane]-cost);}catch(...){} // The ordinary path reports it.
+            if(!body||(body->has_body&&!body->instruction_checked))continue;
+            if(body->instruction_checked)cost+=body->validation_work;
+            if(lead.symbol){
+                if(!scanned){for(const auto& site:body->invoke_sites)loud|=site.reference_kind==instructions::ReferenceKind::method?call(site.index):UINT32_MAX;scanned=true;}
+                if(loud&bit)continue;cost+=body->invoke_sites.size();
+            }else{
+                if(!lead.exact&&!body->string_uses.empty())continue;
+                if(std::any_of(body->string_uses.begin(),body->string_uses.end(),[&](const auto& use){return use.string_index==static_cast<uint32_t>(id);}))continue;
+                cost+=body->string_uses.size();
+            }
+            if(cost>room[lane])continue;
+            room[lane]-=cost;rejected|=bit;auto& profile=lanes[lane].progress->profile;++profile.fact_requests;
+            if(body->instruction_checked){++profile.methods_decoded;profile.code_units+=body->decoded_code_units;}
+            if(lead.symbol)profile.invoke_sites+=body->invoke_sites.size();
+        }
+        return rejected;
+    }
 private:
     using Table=std::pmr::vector<uint32_t>;
+    // The first body condition of a rule and the work charged for the nodes up to it.
+    struct Lead {const query::Plan* plan=nullptr;const query::SymbolMatcher* symbol=nullptr;uint32_t text=0,work=0;bool exact=false;};
+    void add_lead(size_t lane,const query::Plan& plan){
+        if(!plan.demand_mask||(plan.demand_mask&~SharedMethodFacts::shareable))return;
+        Lead lead;lead.plan=&plan;lead.work=1;const uint32_t bit=uint32_t{1}<<lane;
+        for(auto index=plan.root;;){
+            const auto& n=plan.nodes[index];++lead.work;
+            if(n.kind==Kind::using_string){lead.text=n.text;lead.exact=plan.texts[n.text].op==query::TextOp::exact&&!plan.texts[n.text].ascii_fold;break;}
+            if(n.kind==Kind::invoke){
+                lead.symbol=&plan.symbols[n.symbol];
+                if(lead.symbol->invoke_kind==query::InvokeKind::call_site||lead.symbol->invoke_kind==query::InvokeKind::polymorphic)return;
+                calling|=bit;break;
+            }
+            if(n.kind!=Kind::all)return;
+            auto next=query::none;
+            for(auto child:n.children){if(!plan.nodes[child].demand_mask){if(index!=plan.root)return;}else if(next==query::none)next=child;}
+            if(next==query::none)return;index=next;
+        }
+        leads[lane]=lead;leading|=bit;
+    }
+    // The rules for which a call of this method may match or costs text work.
+    uint32_t call(uint32_t index){
+        auto& stored=calls[index];if(stored!=UINT32_MAX)return stored;
+        const auto& ref=facts.method_refs[index];const auto& proto=facts.prototypes[ref.type];uint32_t loud=0;
+        for(auto left=calling;left;left&=left-1){const auto lane=static_cast<unsigned>(std::countr_zero(left));if(!silent(leads[lane],ref,proto))loud|=uint32_t{1}<<lane;}
+        return stored=loud;
+    }
+    template<class Reference> bool silent(const Lead& lead,const Reference& ref,const Prototype& proto)const{
+        const auto& s=*lead.symbol;
+        if(proto.parameters.size()<s.minimum_parameters||proto.parameters.size()>s.maximum_parameters)return true;
+        const auto apart=[&](uint32_t text,std::u16string_view value){
+            const auto& m=lead.plan->texts[text];return m.op==query::TextOp::exact?value.size()!=m.text.size():m.op==query::TextOp::prefix&&value.size()<m.text.size();
+        };
+        if(s.owner!=query::none)return apart(s.owner,type_name(facts,ref.owner));
+        if(s.name!=query::none)return apart(s.name,facts.strings[ref.name]);
+        if(s.prototype!=query::none)return apart(s.prototype,proto.descriptor);
+        return s.returned!=query::none&&apart(s.returned,type_name(facts,proto.return_type));
+    }
     static constexpr size_t prototype_key=0,owner_key=1,no_key=2;
     // One leaf condition with the work charged from the previous leaf up to it.
     struct Step {Kind kind=Kind::yes;bool prefix=false;uint32_t before=0,argument=0,minimum=0,maximum=0;std::u16string_view text;};
@@ -744,7 +829,8 @@ private:
         }
         return out;
     }
-    const SourceView& source;const Facts& facts;size_t stride;std::array<Table,2> tables;
+    const SourceView& source;const Facts& facts;size_t stride;std::array<Table,2> tables;Table calls;
+    std::array<Lead,max_lanes> leads{};uint32_t leading=0,calling=0,name_passed=0;
     std::array<std::array<std::span<const uint32_t>,max_lanes>,2> conditions{};
     std::array<Evaluator*,max_lanes> evaluators{};std::array<uint32_t,max_lanes> base{};std::array<uint32_t,2> used{};
     uint32_t screened=0,owner_first=0,named=0;
@@ -901,7 +987,8 @@ void scan_fused_sources(std::span<const SourceView> sources,uint64_t total,bool 
         auto settle=[&](size_t i,uint32_t done){lanes[i].progress->profile.work_units=lanes[i].plan->max_work-room[i];lanes[i].progress->visited=visited+done;};
         for(uint32_t ordinal=0;live&&ordinal<count;++ordinal){
             shared_body.reset();std::optional<EntityView> view;
-            for(auto left=live&~screen.reject(ordinal,live,room);left;left&=left-1){
+            auto left=live&~screen.reject(ordinal,live,room);if(left)left&=~screen.reject_bodies(ordinal,left,room,lanes,shared_body);
+            for(;left;left&=left-1){
                 const auto i=static_cast<size_t>(std::countr_zero(left));auto& lane=lanes[i];auto& state=states[i];
                 struct Update {uint64_t& room;const FusedMethodLane& lane;~Update(){room=lane.plan->max_work-lane.progress->profile.work_units;}} update{room[i],lane};
                 try {
