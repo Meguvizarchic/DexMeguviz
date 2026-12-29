@@ -54,6 +54,22 @@ struct Wire {
  void raw(const std::vector<uint8_t>& data){need(data.size());bytes.insert(bytes.end(),data.begin(),data.end());}
  void ascii(const char* s){if(!s)throw std::runtime_error("null query id");size_t n=0;while(n<=1024&&s[n])++n;if(n>1024)throw std::length_error("query id");need(4+n);u32(static_cast<uint32_t>(n));bytes.insert(bytes.end(),s,s+n);}
 };
+// One QFD1 block. False means the results do not match their own counts; each caller reports that its own way.
+bool write_results(Wire& wire,const dmg_fast_results_v1* results){
+ wire.u32(0x31514644);uint32_t count=0;if(dmg_fast_results_count_v1(results,&count)!=DMG_OK)return false;wire.u32(count);
+ for(uint32_t i=0;i<count;++i){dmg_fast_rule_info_v1 info{};if(dmg_fast_rule_info_get_v1(results,i,&info)!=DMG_OK)return false;
+  wire.u32(info.relation);wire.u32(info.execution_status);wire.u32(info.unknown_rows);wire.u32(info.result_limit);wire.u32(info.caller_asserted_exhaustive);wire.u64(info.selected_methods_visited);wire.u64(info.selected_bodies_decoded);wire.u64(info.class_defs_visited);wire.ascii(info.query_id);wire.u32(info.candidates_count);
+  if(info.relation==1){for(uint32_t j=0;j<info.candidates_count;++j){dmg_fast_class_v1 row{};if(dmg_fast_class_get_v1(results,i,j,&row)!=DMG_OK)return false;
+    wire.u32(row.local_index);wire.u32(row.type_index);wire.u32(row.definition_offset);wire.u32(row.access_flags);wire.text(row.descriptor,row.descriptor_length);}continue;}
+  if(info.relation!=0)return false;
+  for(uint32_t j=0;j<info.candidates_count;++j){dmg_fast_method_v1 row{};if(dmg_fast_method_get_v1(results,i,j,&row)!=DMG_OK)return false;
+   wire.u32(row.method_ref);wire.u32(row.access_flags);wire.u32(row.declaration_offset);wire.u32(row.code_offset);wire.text(row.owner,row.owner_length);wire.text(row.name,row.name_length);wire.text(row.prototype,row.prototype_length);wire.u32(row.call_count);
+   for(uint32_t k=0;k<row.call_count;++k){dmg_fast_call_v1 call{};if(dmg_fast_call_get_v1(results,i,j,k,&call)!=DMG_OK)return false;
+    wire.u32(call.pc);wire.u32(call.target_ref);wire.u32(call.extra_proto);wire.u32(call.opcode);wire.u32(call.reference_kind);wire.text(call.owner,call.owner_length);wire.text(call.name,call.name_length);wire.text(call.prototype,call.prototype_length);wire.text(call.extra_prototype,call.extra_prototype_length);}
+  }
+ }
+ return true;
+}
 struct ResultsOwner {dmg_fast_results_v1* value=nullptr;~ResultsOwner(){dmg_fast_results_release_v1(value);}};
 }
 extern "C" JNIEXPORT jlong JNICALL Java_io_github_jichuo1_dexmeguviz_FastDexQuery_nativeCompile(JNIEnv* env,jclass,jobjectArray inputs,jbooleanArray captures) noexcept {
@@ -85,18 +101,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_jichuo1_dexmeguviz_FastDe
   const dmg_fast_limits_v1 limits{sizeof(limits),DMG_ABI_VERSION,static_cast<uint64_t>(max_dex),static_cast<uint32_t>(rows),static_cast<uint32_t>(calls),static_cast<uint64_t>(text),static_cast<uint32_t>(code),static_cast<uint32_t>(instructions),1,0};
   ResultsOwner results;uint32_t failed=UINT32_MAX;dmg_error error{};const auto status=dmg_fast_scan_v1(owner->value,dex.data(),dex.size(),&limits,&results.value,&failed,&error);
   if(status!=DMG_OK||!results.value){fail(env,status==DMG_OK?DMG_INTERNAL_ERROR:status,failed==UINT32_MAX?-1:static_cast<int>(failed),&error);return nullptr;}
-  Wire wire(static_cast<size_t>(max_wire));wire.u32(0x31514644);uint32_t count=0;if(dmg_fast_results_count_v1(results.value,&count)!=DMG_OK){fail(env,DMG_INTERNAL_ERROR,-1);return nullptr;}wire.u32(count);
-  for(uint32_t i=0;i<count;++i){dmg_fast_rule_info_v1 info{};if(dmg_fast_rule_info_get_v1(results.value,i,&info)!=DMG_OK){fail(env,DMG_INTERNAL_ERROR,-1);return nullptr;}
-   wire.u32(info.relation);wire.u32(info.execution_status);wire.u32(info.unknown_rows);wire.u32(info.result_limit);wire.u32(info.caller_asserted_exhaustive);wire.u64(info.selected_methods_visited);wire.u64(info.selected_bodies_decoded);wire.u64(info.class_defs_visited);wire.ascii(info.query_id);wire.u32(info.candidates_count);
-   if(info.relation==1){for(uint32_t j=0;j<info.candidates_count;++j){dmg_fast_class_v1 row{};if(dmg_fast_class_get_v1(results.value,i,j,&row)!=DMG_OK){fail(env,DMG_INTERNAL_ERROR,-1);return nullptr;}
-     wire.u32(row.local_index);wire.u32(row.type_index);wire.u32(row.definition_offset);wire.u32(row.access_flags);wire.text(row.descriptor,row.descriptor_length);}continue;}
-   if(info.relation!=0){fail(env,DMG_INTERNAL_ERROR,-1);return nullptr;}
-   for(uint32_t j=0;j<info.candidates_count;++j){dmg_fast_method_v1 row{};if(dmg_fast_method_get_v1(results.value,i,j,&row)!=DMG_OK){fail(env,DMG_INTERNAL_ERROR,-1);return nullptr;}
-    wire.u32(row.method_ref);wire.u32(row.access_flags);wire.u32(row.declaration_offset);wire.u32(row.code_offset);wire.text(row.owner,row.owner_length);wire.text(row.name,row.name_length);wire.text(row.prototype,row.prototype_length);wire.u32(row.call_count);
-    for(uint32_t k=0;k<row.call_count;++k){dmg_fast_call_v1 call{};if(dmg_fast_call_get_v1(results.value,i,j,k,&call)!=DMG_OK){fail(env,DMG_INTERNAL_ERROR,-1);return nullptr;}
-     wire.u32(call.pc);wire.u32(call.target_ref);wire.u32(call.extra_proto);wire.u32(call.opcode);wire.u32(call.reference_kind);wire.text(call.owner,call.owner_length);wire.text(call.name,call.name_length);wire.text(call.prototype,call.prototype_length);wire.text(call.extra_prototype,call.extra_prototype_length);}
-   }
-  }
+  Wire wire(static_cast<size_t>(max_wire));if(!write_results(wire,results.value)){fail(env,DMG_INTERNAL_ERROR,-1);return nullptr;}
   const auto size=static_cast<jsize>(wire.bytes.size());auto out=env->NewByteArray(size);if(!out||env->ExceptionCheck())return nullptr;if(size)env->SetByteArrayRegion(out,0,size,reinterpret_cast<const jbyte*>(wire.bytes.data()));return env->ExceptionCheck()?nullptr:out;
  }catch(const std::length_error&){fail(env,DMG_BUDGET_EXCEEDED,-1);}catch(const std::bad_alloc&){fail(env,DMG_OUT_OF_MEMORY,-1);}catch(...){fail(env,DMG_INTERNAL_ERROR,-1);}return nullptr;
 }
@@ -140,19 +145,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_jichuo1_dexmeguviz_FastDe
   wire.u32(static_cast<uint32_t>(result.ordered.size()));for(const auto& item:result.ordered){const auto& source=item.source;
    wire.u32(source.input_index);wire.u32(source.central_index);wire.u32(source.ordinal);wire.u64(source.size);wire.u64(source.compressed_size);wire.u32(source.crc);wire.ascii(item.matched_sha256.c_str());
    Wire one(static_cast<size_t>(each_wire));
-one.u32(0x31514644);uint32_t count=0;if(dmg_fast_results_count_v1(item.result.get(),&count)!=DMG_OK){fail(env,DMG_INTERNAL_ERROR,-1);return nullptr;}one.u32(count);
-  for(uint32_t i=0;i<count;++i){dmg_fast_rule_info_v1 info{};if(dmg_fast_rule_info_get_v1(item.result.get(),i,&info)!=DMG_OK){fail(env,DMG_INTERNAL_ERROR,-1);return nullptr;}
-   one.u32(info.relation);one.u32(info.execution_status);one.u32(info.unknown_rows);one.u32(info.result_limit);one.u32(info.caller_asserted_exhaustive);one.u64(info.selected_methods_visited);one.u64(info.selected_bodies_decoded);one.u64(info.class_defs_visited);one.ascii(info.query_id);one.u32(info.candidates_count);
-   if(info.relation==1){for(uint32_t j=0;j<info.candidates_count;++j){dmg_fast_class_v1 row{};if(dmg_fast_class_get_v1(item.result.get(),i,j,&row)!=DMG_OK){fail(env,DMG_INTERNAL_ERROR,-1);return nullptr;}
-     one.u32(row.local_index);one.u32(row.type_index);one.u32(row.definition_offset);one.u32(row.access_flags);one.text(row.descriptor,row.descriptor_length);}continue;}
-   if(info.relation!=0){fail(env,DMG_INTERNAL_ERROR,-1);return nullptr;}
-   for(uint32_t j=0;j<info.candidates_count;++j){dmg_fast_method_v1 row{};if(dmg_fast_method_get_v1(item.result.get(),i,j,&row)!=DMG_OK){fail(env,DMG_INTERNAL_ERROR,-1);return nullptr;}
-    one.u32(row.method_ref);one.u32(row.access_flags);one.u32(row.declaration_offset);one.u32(row.code_offset);one.text(row.owner,row.owner_length);one.text(row.name,row.name_length);one.text(row.prototype,row.prototype_length);one.u32(row.call_count);
-    for(uint32_t k=0;k<row.call_count;++k){dmg_fast_call_v1 call{};if(dmg_fast_call_get_v1(item.result.get(),i,j,k,&call)!=DMG_OK){fail(env,DMG_INTERNAL_ERROR,-1);return nullptr;}
-     one.u32(call.pc);one.u32(call.target_ref);one.u32(call.extra_proto);one.u32(call.opcode);one.u32(call.reference_kind);one.text(call.owner,call.owner_length);one.text(call.name,call.name_length);one.text(call.prototype,call.prototype_length);one.text(call.extra_prototype,call.extra_prototype_length);}
-   }
-  }
-
+   if(!write_results(one,item.result.get())){fail(env,DMG_INTERNAL_ERROR,-1);return nullptr;}
    wire.u32(static_cast<uint32_t>(one.bytes.size()));wire.raw(one.bytes);
   }
   auto out=env->NewByteArray(static_cast<jsize>(wire.bytes.size()));if(!out||env->ExceptionCheck())return nullptr;if(!wire.bytes.empty())env->SetByteArrayRegion(out,0,static_cast<jsize>(wire.bytes.size()),reinterpret_cast<const jbyte*>(wire.bytes.data()));return env->ExceptionCheck()?nullptr:out;

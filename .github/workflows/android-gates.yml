@@ -1,0 +1,79 @@
+name: Android Gates
+
+on:
+  push:
+    branches: ["main", "ci/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  aar:
+    name: aar-and-jni-host
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUTF8: "1"
+      NDK_VERSION: "30.0.16248370"
+      GRADLE_VERSION: "9.9.4"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Require the pinned SDK components and JDK 17
+        run: |
+          for part in "ndk/$NDK_VERSION" cmake/4.1.2 build-tools/37.0.0 platforms/android-37.2; do
+            test -d "$ANDROID_HOME/$part" || { echo "missing SDK component: $part"; exit 1; }
+          done
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          "$JAVA_HOME_17_X64/bin/java" -version
+      # The wrapper jar is not distributed; the archive is checked against the wrapper's own checksum.
+      - name: Fetch Gradle
+        run: |
+          properties=bindings/android/gradle/wrapper/gradle-wrapper.properties
+          grep -q "gradle-$GRADLE_VERSION-bin.zip" "$properties"
+          sum=$(sed -n 's/^distributionSha256Sum=//p' "$properties" | tr -d '\r')
+          curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/gradle.zip" \
+            "https://services.gradle.org/distributions/gradle-$GRADLE_VERSION-bin.zip"
+          echo "$sum  $RUNNER_TEMP/gradle.zip" | sha256sum --check -
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+      - name: Rebuild fixtures
+        run: python tools/ci/build_fixtures.py
+      - name: Build the AAR
+        working-directory: bindings/android
+        run: |
+          gradle="$RUNNER_TEMP/gradle-$GRADLE_VERSION/bin/gradle"
+          library=:dexmeguviz-android
+          "$gradle" --no-daemon --console=plain --max-workers=4 $library:assembleRelease \
+            $library:verifyNoExternalRuntime $library:verifyHostProvidedStdlib \
+            $library:generatePomFileForLocalProbePublication $library:generateMetadataFileForLocalProbePublication
+          "$gradle" --no-daemon --console=plain $library:dependencies \
+            --configuration releaseRuntimeClasspath > "$RUNNER_TEMP/runtime-report.txt"
+      - name: Audit the AAR
+        run: |
+          build=bindings/android/dexmeguviz-android/build
+          python bindings/android/tools/verify_aar.py --aar $build/outputs/aar/dexmeguviz-android-release.aar \
+            --pom $build/publications/localProbe/pom-default.xml --module $build/publications/localProbe/module.json \
+            --header include/dexmeguviz/dexmeguviz.h --expect-kotlin --runtime-report "$RUNNER_TEMP/runtime-report.txt" \
+            --readelf "$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" \
+            --out "$RUNNER_TEMP/aar-audit"
+      - name: Build the host JNI library
+        run: |
+          cmake -S bindings/android/tests/jni_host -B build/jni -DCMAKE_BUILD_TYPE=Release -DJDK_HOME="$JAVA_HOME"
+          cmake --build build/jni --parallel 4 --target dexmeguviz_jni_host dmg_graph_writer_test
+          build/jni/dmg_graph_writer_test
+      - name: Run the JNI host tests
+        run: >-
+          python tools/ci/run_jni_host.py
+          bindings/android/dexmeguviz-android/build/outputs/aar/dexmeguviz-android-release.aar
+          build/jni "$RUNNER_TEMP/jni-host"
