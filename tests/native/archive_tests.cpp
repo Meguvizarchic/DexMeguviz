@@ -7,8 +7,13 @@
 // Part I of LICENSE. Part I controls absolutely over Part II.
 
 #include "source/archive/archive.hpp"
+#include "miniz.h"
+#if defined(DMG_INFLATE_LIBDEFLATE)
+#include "source/archive/strict_inflate.h"
+#endif
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -17,6 +22,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace ar = dexmeguviz::archive;
@@ -84,6 +90,49 @@ std::string outcome(std::span<const uint8_t> bytes, size_t workers, Tracker& mem
     }
     check(memory.live == 0 && memory.blocks.empty(), "extraction leaked");
     return text;
+}
+struct Bits {
+    std::vector<uint8_t> bytes;
+    size_t count = 0;
+    void text(std::string_view bits) {
+        for (const char bit : bits) {
+            if (count%8 == 0) bytes.push_back(0);
+            bytes.back() = static_cast<uint8_t>(bytes.back() | ((bit == '1' ? 1u : 0u) << (count++%8)));
+        }
+    }
+    void number(size_t value, int width) { for (int bit = 0; bit < width; ++bit) text((value >> bit)&1 ? "1" : "0"); }
+};
+// One final dynamic block with code lengths of 0, 1 and 2, including codes that no compressor writes.
+std::vector<uint8_t> dynamic_block(std::vector<uint8_t> lengths, const std::vector<uint8_t>& offsets, std::string_view body) {
+    Bits out;
+    out.text("1"); out.number(2, 2);
+    out.number(lengths.size()-257, 5); out.number(offsets.size()-1, 5); out.number(14, 4);
+    for (const int symbol : {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1})
+        out.number(symbol <= 2 || symbol == 18 ? 2 : 0, 3);
+    lengths.insert(lengths.end(), offsets.begin(), offsets.end());
+    for (size_t at = 0; at < lengths.size();) {
+        size_t zeros = 0;
+        while (zeros < 138 && at+zeros < lengths.size() && lengths[at+zeros] == 0) ++zeros;
+        if (zeros >= 11) { out.text("11"); out.number(zeros-11, 7); at += zeros; }
+        else { const auto length = lengths[at++]; out.text(length == 0 ? "00" : length == 1 ? "01" : "10"); }
+    }
+    out.text(body);
+    return out.bytes;
+}
+std::vector<uint8_t> zip(const std::vector<uint8_t>& packed, const std::vector<uint8_t>& plain) {
+    std::vector<uint8_t> out;
+    const auto put = [&](size_t value, int size) { for (int byte = 0; byte < size; ++byte) out.push_back(static_cast<uint8_t>(value >> (8*byte))); };
+    const auto facts = [&] {
+        put(20, 2); put(0, 2); put(MZ_DEFLATED, 2); put(0, 4); put(mz_crc32(MZ_CRC32_INIT, plain.data(), plain.size()), 4);
+        put(packed.size(), 4); put(plain.size(), 4); put(1, 2); put(0, 2);
+    };
+    put(0x04034B50, 4); facts(); out.push_back('a');
+    out.insert(out.end(), packed.begin(), packed.end());
+    const auto central = out.size();
+    put(0x02014B50, 4); put(20, 2); facts(); put(0, 2); put(0, 2); put(0, 2); put(0, 4); put(0, 4); out.push_back('a');
+    const auto size = out.size()-central;
+    put(0x06054B50, 4); put(0, 4); put(1, 2); put(1, 2); put(size, 4); put(central, 4); put(0, 2);
+    return out;
 }
 bool only_dex(void*, std::string_view name, uint32_t) noexcept {
     return name == "classes.dex" || name == "classes2.dex";
@@ -201,9 +250,12 @@ int main(int argc, char** argv) {
             check(memory.live == 0 && memory.blocks.empty(), "cancelled extraction leaked");
         }
         // Extraction on several threads gives the same entries and the same first error.
+        // So does a cancellable read, which leaves every entry to miniz.
         const auto same = [](std::span<const uint8_t> bytes, const ar::Limits& limits = {}) {
-            Tracker one, two, four;
+            Tracker one, two, four, miniz;
+            Cancellation never{0, static_cast<size_t>(-1)};
             const auto expected = outcome(bytes, 1, one, limits);
+            check(outcome(bytes, 1, miniz, limits, {cancel, &never}) == expected, "the decoders disagree");
             check(outcome(bytes, 2, two, limits) == expected && outcome(bytes, 4, four, limits) == expected, "threads changed the outcome");
         };
         size_t files = 0;
@@ -221,6 +273,31 @@ int main(int argc, char** argv) {
                 const auto old = bytes[at];
                 bytes[at] = static_cast<uint8_t>(old ^ (1u << (at%8))); same(bytes);
                 bytes[at] = old;
+            }
+        }
+        {
+            const auto lengths = [](size_t last) { std::vector<uint8_t> out(last+1); out['a'] = out[256] = 2; out[last] = 1; return out; };
+            const std::vector<uint8_t> four(4, 'a'), longest(259, 'a');
+            Bits fixed; fixed.text("110" "10010001" "0000000");
+            const struct { std::vector<uint8_t> packed, plain; bool valid, at_once; const char* what; } streams[] = {
+                {dynamic_block(lengths(257), {1, 1}, "100011"), four, true, true, "complete codes"},
+                {fixed.bytes, {'a'}, true, false, "static block"},
+                {dynamic_block(lengths(257), {1}, "100011"), four, true, false, "single offset code"},
+                {dynamic_block(lengths(257), {1}, "100111"), four, false, false, "unassigned offset code"},
+                {dynamic_block(lengths(286), {1, 1}, "100011"), longest, false, false, "reserved length symbol"}};
+            for (const auto& stream : streams) {
+                const auto bytes = zip(stream.packed, stream.plain);
+                same(bytes);
+                Tracker memory;
+                if (stream.valid) check(ar::read(bytes, {}, &memory).at(0).bytes.size() == stream.plain.size(), stream.what);
+                else fails(ar::Status::corrupt_input, [&] { (void)ar::read(bytes, {}, &memory); });
+#if defined(DMG_INFLATE_LIBDEFLATE)
+                std::vector<std::max_align_t> state(dmg_strict_inflate_state_size()/sizeof(std::max_align_t)+1);
+                std::vector<uint8_t> plain(stream.plain.size()+1);
+                const auto decode = [&](size_t size) { return dmg_strict_inflate(state.data(), stream.packed.data(), stream.packed.size(), plain.data(), size) != 0; };
+                check(decode(stream.plain.size()) == stream.at_once, stream.what);
+                check(!decode(stream.plain.size()-1) && !decode(stream.plain.size()+1), "wrong output size accepted");
+#endif
             }
         }
         {
