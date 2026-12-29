@@ -43,6 +43,7 @@ static MethodFacts collect_method_impl(std::span<const uint8_t> dex, const Facts
     options.cancelled = cancelled;
     options.cancel_context = cancel_context;
     options.max_validation_work = max_validation_work;
+    options.keep_instructions = opcode_output != nullptr;
     auto decoded = instructions::decode(input, options, resource);
     result.string_uses = std::move(decoded.string_uses);
     result.invoke_sites = std::move(decoded.invoke_sites);

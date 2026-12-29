@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <limits>
 #include <string_view>
@@ -47,6 +48,39 @@ struct AnnotationRefList { uint32_t offset; uint32_t count; };
 struct AnnotationDirectory { uint32_t offset; uint32_t fields; uint32_t methods; uint32_t parameters; };
 struct EncodedFrame { uint32_t remaining; bool annotation; uint32_t previous_name; bool has_name; };
 
+// Where the items of one section start: a bit per possible start and the number of starts
+// before each word, so a reference finds its item without a search.
+class Starts {
+public:
+    static constexpr size_t none = std::numeric_limits<size_t>::max();
+    explicit Starts(std::pmr::memory_resource* memory) : words(memory) {}
+    void open(const Section& area, uint32_t alignment) {
+        first = area.offset;
+        step = alignment;
+        words.resize(static_cast<size_t>((area.end - area.offset) / step / 32 + 1));
+    }
+    // Items are added in address order.
+    void add(uint64_t at) {
+        const auto slot = static_cast<size_t>((at - first) / step);
+        auto& word = words[slot / 32];
+        if (!word.bits) word.before = count;
+        word.bits |= uint32_t{1} << (slot % 32);
+        ++count;
+    }
+    size_t find(uint32_t at) const {
+        if (at < first || (at - first) % step) return none;
+        const size_t slot = (at - first) / step;
+        if (slot / 32 >= words.size()) return none;
+        const auto& word = words[slot / 32];
+        const uint32_t bit = uint32_t{1} << (slot % 32);
+        return word.bits & bit ? word.before + static_cast<size_t>(std::popcount(word.bits & (bit - 1))) : none;
+    }
+private:
+    struct Word { uint32_t bits = 0, before = 0; };
+    std::pmr::vector<Word> words;
+    uint32_t first = 0, step = 1, count = 0;
+};
+
 class Reader {
 public:
     explicit Reader(std::span<const uint8_t> input, std::pmr::memory_resource* resource, bool validate_debug_associations = false,uint32_t logical_header=UINT32_MAX,std::span<const dex041::Header> container_headers={})
@@ -54,7 +88,9 @@ public:
           types(resource), protos(resource), fields(resource), methods(resource),
           type_lists(resource), code_items(resource), encoded_arrays(resource), annotation_items(resource),
           annotation_sets(resource), annotation_ref_lists(resource), annotation_directories(resource), debug_items(resource),
-          debug_associations(resource), code_debug_associations(resource), check_debug_associations(validate_debug_associations),experimental041(logical_header!=UINT32_MAX),header_offset(logical_header==UINT32_MAX?0:logical_header),headers(container_headers) {}
+          debug_associations(resource), code_debug_associations(resource),
+          type_list_starts(resource), annotation_starts(resource), set_starts(resource), debug_starts(resource), code_starts(resource),
+          member_names(resource), check_debug_associations(validate_debug_associations),experimental041(logical_header!=UINT32_MAX),header_offset(logical_header==UINT32_MAX?0:logical_header),headers(container_headers) {}
 
     Facts run() {
         header();
@@ -100,12 +136,13 @@ private:
     std::pmr::vector<uint32_t> debug_items;
     std::pmr::vector<DebugInfoItem> debug_associations;
     std::pmr::vector<CodeDebugItem> code_debug_associations;
+    Starts type_list_starts, annotation_starts, set_starts, debug_starts, code_starts;
+    std::pmr::vector<uint8_t> member_names; // By string: 0 not checked yet, 1 valid, 2 invalid.
     bool check_debug_associations;
     bool experimental041;uint32_t header_offset;std::span<const dex041::Header> headers;
     uint64_t text_units = 0;
     uint64_t list_items = 0;
     uint32_t data_offset = 0;
-    size_t next_code = 0;
 
     [[noreturn]] void fail(uint64_t at, const char* message) const {
         throw ReadError(ReadCode::corrupt, at, message);
@@ -311,7 +348,7 @@ private:
         }
     }
     void encoded_values(uint64_t& cursor, uint64_t end, uint32_t count, bool top_annotation,
-                        std::pmr::vector<EncodedFrame>& stack, std::pmr::vector<uint8_t>& annotation_name_validity,
+                        std::pmr::vector<EncodedFrame>& stack,
                         std::array<uint8_t, 3>* first_types = nullptr) {
         constexpr size_t max_depth = 1024;
         stack.clear();
@@ -324,10 +361,7 @@ private:
                 const uint64_t at = cursor;
                 const auto name = uleb(cursor, end);
                 index(name, strings.size(), at);
-                if (annotation_name_validity.empty()) annotation_name_validity.resize(strings.size(), 0);
-                auto& validity = annotation_name_validity[name];
-                if (validity == 0) validity = member_name(strings[name]) ? 1 : 2;
-                if (validity == 2) fail(at, "invalid annotation element name");
+                if (!member_string(name)) fail(at, "invalid annotation element name");
                 if (frame.has_name && name <= frame.previous_name)
                     fail(at, "annotation element names are not strictly ordered");
                 frame.previous_name = name;
@@ -396,7 +430,6 @@ private:
         const auto* area = find(0x2005);
         if (!area) return;
         std::pmr::vector<EncodedFrame> stack(resource);
-        std::pmr::vector<uint8_t> annotation_name_validity(resource);
         encoded_arrays.reserve(area->count);
         uint64_t cursor = area->offset;
         for (uint32_t item = 0; item < area->count; ++item) {
@@ -404,32 +437,39 @@ private:
             const auto count = uleb(cursor, area->end);
             charge_items(count, start);
             EncodedArrayItem array{static_cast<uint32_t>(start), count, {}};
-            encoded_values(cursor, area->end, count, false, stack, annotation_name_validity, &array.first_types);
+            encoded_values(cursor, area->end, count, false, stack, &array.first_types);
             encoded_arrays.push_back(array);
         }
         finish_section(*area, cursor);
     }
-    const EncodedArrayItem& encoded_array(uint32_t offset) const {
-        const auto found = std::lower_bound(encoded_arrays.begin(), encoded_arrays.end(), offset,
-            [](const EncodedArrayItem& item, uint32_t key) { return item.offset < key; });
-        if (found == encoded_arrays.end() || found->offset != offset)
-            fail(offset, "offset does not reference an encoded array item start");
-        return *found;
+    template <typename T>
+    static const T* item_at(const std::pmr::vector<T>& items, uint32_t offset, const Starts& starts) {
+        const auto position = starts.find(offset);
+        return position == Starts::none ? nullptr : &items[position];
     }
     template <typename T>
-    const T& annotation_at(const std::pmr::vector<T>& items, uint32_t offset) const {
+    static const T* item_at(const std::pmr::vector<T>& items, uint32_t offset) {
         const auto found = std::lower_bound(items.begin(), items.end(), offset,
             [](const T& item, uint32_t key) { return item.offset < key; });
-        if (found == items.end() || found->offset != offset)
-            fail(offset, "annotation offset does not reference an item start");
+        return found == items.end() || found->offset != offset ? nullptr : &*found;
+    }
+    const EncodedArrayItem& encoded_array(uint32_t offset) const {
+        const auto* found = item_at(encoded_arrays, offset);
+        if (!found) fail(offset, "offset does not reference an encoded array item start");
+        return *found;
+    }
+    template <typename T, typename... Index>
+    const T& annotation_at(const std::pmr::vector<T>& items, uint32_t offset, const Index&... starts) const {
+        const auto* found = item_at(items, offset, starts...);
+        if (!found) fail(offset, "annotation offset does not reference an item start");
         return *found;
     }
     void index_annotations() {
         if (const auto* area = find(0x2004)) {
             std::pmr::vector<EncodedFrame> stack(resource);
-            std::pmr::vector<uint8_t> annotation_name_validity(resource);
             uint64_t cursor = area->offset;
             annotation_items.reserve(area->count);
+            annotation_starts.open(*area, 1);
             for (uint32_t i = 0; i < area->count; ++i) {
                 const auto start = cursor;
                 range(cursor, 1, 1, area->end);
@@ -442,14 +482,16 @@ private:
                 const auto count_at = cursor;
                 const auto count = uleb(cursor, area->end);
                 charge_items(count, count_at);
-                encoded_values(cursor, area->end, count, true, stack, annotation_name_validity);
+                encoded_values(cursor, area->end, count, true, stack);
                 annotation_items.push_back({static_cast<uint32_t>(start), type_id});
+                annotation_starts.add(start);
             }
             finish_annotation_section(*area, cursor);
         }
         if (const auto* area = find(0x1003)) {
             uint64_t cursor = area->offset;
             annotation_sets.reserve(area->count);
+            set_starts.open(*area, 4);
             for (uint32_t i = 0; i < area->count; ++i) {
                 cursor = align_item(cursor, *area);
                 const auto start = cursor;
@@ -459,11 +501,12 @@ private:
                 charge_items(count, start);
                 uint32_t previous = 0;
                 for (uint32_t j = 0; j < count; ++j, cursor += 4) {
-                    const auto& item = annotation_at(annotation_items, u32(cursor));
+                    const auto& item = annotation_at(annotation_items, u32(cursor), annotation_starts);
                     if (j && item.type <= previous) fail(cursor, "annotation types are not strictly ordered");
                     previous = item.type;
                 }
                 annotation_sets.push_back({static_cast<uint32_t>(start)});
+                set_starts.add(start);
             }
             finish_annotation_section(*area, cursor);
         }
@@ -479,7 +522,7 @@ private:
                 charge_items(count, start);
                 for (uint32_t j = 0; j < count; ++j, cursor += 4) {
                     const auto offset = u32(cursor);
-                    if (offset) (void)annotation_at(annotation_sets, offset);
+                    if (offset) (void)annotation_at(annotation_sets, offset, set_starts);
                 }
                 annotation_ref_lists.push_back({static_cast<uint32_t>(start), count});
             }
@@ -498,7 +541,7 @@ private:
                 const uint64_t total = uint64_t(counts[0]) + counts[1] + counts[2];
                 range(cursor, total, 8, area->end);
                 charge_items(total, start);
-                if (class_set) (void)annotation_at(annotation_sets, class_set);
+                if (class_set) (void)annotation_at(annotation_sets, class_set, set_starts);
                 for (size_t group = 0; group < counts.size(); ++group) {
                     uint32_t previous = 0;
                     for (uint32_t j = 0; j < counts[group]; ++j, cursor += 8) {
@@ -507,7 +550,7 @@ private:
                         if (j && id <= previous) fail(cursor, "annotation members are not strictly ordered");
                         previous = id;
                         if (group == 2) (void)annotation_at(annotation_ref_lists, offset);
-                        else (void)annotation_at(annotation_sets, offset);
+                        else (void)annotation_at(annotation_sets, offset, set_starts);
                     }
                 }
                 annotation_directories.push_back({static_cast<uint32_t>(start), counts[0], counts[1], counts[2]});
@@ -647,6 +690,13 @@ private:
     bool simple_name(std::u16string_view value) const {return dex_names::simple_name(value,facts.dex_version);}
     bool member_name(std::u16string_view value) const {return dex_names::member_name(value,facts.dex_version);}
     bool descriptor(std::u16string_view value) const {return dex_names::descriptor(value,facts.dex_version);}
+    // Many members share a name, so each string is checked once.
+    bool member_string(uint32_t name) {
+        if (member_names.empty()) member_names.resize(strings.size(), 0);
+        auto& state = member_names[name];
+        if (!state) state = member_name(strings[name]) ? 1 : 2;
+        return state == 1;
+    }
     void read_types() {
         const auto& t = tables[1];
         types.reserve(t.count);
@@ -664,6 +714,7 @@ private:
         const auto* area = find(0x1001);
         if (!area) return;
         type_lists.reserve(area->count);
+        type_list_starts.open(*area, 4);
         uint64_t cursor = area->offset;
         for (uint32_t item = 0; item < area->count; ++item) {
             cursor = align_item(cursor, *area);
@@ -681,15 +732,14 @@ private:
             }
             cursor += uint64_t(count) * 2;
             type_lists.push_back({offset, count});
+            type_list_starts.add(offset);
         }
         finish_section(*area, cursor);
     }
     std::pmr::vector<uint16_t> type_list(uint32_t offset) {
         if (offset == 0) return std::pmr::vector<uint16_t>(resource);
-        const auto found = std::lower_bound(type_lists.begin(), type_lists.end(), offset,
-            [](const TypeListItem& item, uint32_t key) { return item.offset < key; });
-        if (found == type_lists.end() || found->offset != offset)
-            fail(offset, "type_list reference is not an indexed item start");
+        const auto* found = item_at(type_lists, offset, type_list_starts);
+        if (!found) fail(offset, "type_list reference is not an indexed item start");
         const auto count = found->count;
         charge_items(count, offset);
         std::pmr::vector<uint16_t> result(resource);
@@ -748,8 +798,7 @@ private:
             const auto owner_kind = type(ref.owner)[0];
             if (owner_kind != u'L' && !(method && owner_kind == u'[')) fail(at, "member owner has an invalid type");
             if (!method && type(ref.type) == u"V") fail(at + 2, "field type cannot be void");
-            const auto& name = strings[ref.name];
-            if (!member_name(name)) fail(at + 4, "invalid member name");
+            if (!member_string(ref.name)) fail(at + 4, "invalid member name");
             if (!result.empty()) {
                 const auto& prev = result.back();
                 if (std::tie(prev.owner, prev.name, prev.type) >= std::tie(ref.owner, ref.name, ref.type)) fail(at, "member IDs are not strictly ordered");
@@ -761,6 +810,7 @@ private:
         const auto* area = find(0x2003);
         if (!area) return;
         debug_items.reserve(area->count);
+        debug_starts.open(*area, 1);
         if (check_debug_associations) debug_associations.reserve(area->count);
         uint64_t cursor = area->offset;
         auto optional_index = [&](uint64_t bound) {
@@ -771,6 +821,7 @@ private:
         for (uint32_t item = 0; item < area->count; ++item) {
             const auto start = cursor;
             debug_items.push_back(static_cast<uint32_t>(start));
+            debug_starts.add(start);
             const auto line_at = cursor;
             const auto line_start = uleb(cursor, area->end);
             const auto parameters_at = cursor;
@@ -833,16 +884,15 @@ private:
         padding(cursor, area->end);
     }
     const DebugInfoItem& debug_info(uint32_t offset, uint64_t reference_at) const {
-        const auto found = std::lower_bound(debug_associations.begin(), debug_associations.end(), offset,
-            [](const DebugInfoItem& item, uint32_t key) { return item.offset < key; });
-        if (found == debug_associations.end() || found->offset != offset)
-            fail(reference_at, "debug offset is not an indexed debug_info_item start");
+        const auto* found = item_at(debug_associations, offset, debug_starts);
+        if (!found) fail(reference_at, "debug offset is not an indexed debug_info_item start");
         return *found;
     }
     void index_code_items() {
         const auto* area = find(0x2001);
         if (!area) return;
         code_items.reserve(area->count);
+        code_starts.open(*area, 4);
         uint64_t cursor = area->offset;
         for (uint32_t item = 0; item < area->count; ++item) {
             cursor = align_item(cursor, *area);
@@ -851,7 +901,7 @@ private:
             const auto registers = u16(cursor), incoming = u16(cursor + 2), tries = u16(cursor + 6);
             const auto debug_offset = u32(cursor + 8), units = u32(cursor + 12);
             if (incoming > registers) fail(cursor, "incoming registers exceed total registers");
-            if (debug_offset != 0 && !std::binary_search(debug_items.begin(), debug_items.end(), debug_offset))
+            if (debug_offset != 0 && debug_starts.find(debug_offset) == Starts::none)
                 fail(cursor + 8, "debug offset is not an indexed debug_info_item start");
             uint32_t debug_parameters = 0;
             if (debug_offset != 0 && check_debug_associations) {
@@ -912,6 +962,7 @@ private:
                 }
             }
             code_items.push_back({offset, registers, incoming, units, static_cast<uint32_t>(cursor)});
+            code_starts.add(offset);
             if (debug_offset && check_debug_associations)
                 code_debug_associations.push_back({offset, debug_offset, debug_parameters});
         }
@@ -928,13 +979,8 @@ private:
         // Opcode decoding and PC instruction-boundary validation remain separate capabilities.
     }
     uint32_t code(uint32_t offset, const Prototype& prototype, uint32_t flags) {
-        // Methods usually refer to code items in file order.
-        auto found = code_items.begin() + static_cast<std::ptrdiff_t>(next_code);
-        if (found == code_items.end() || found->offset != offset)
-            found = std::lower_bound(code_items.begin(), code_items.end(), offset,
-                [](const CodeItem& item, uint32_t key) { return item.offset < key; });
-        if (found == code_items.end() || found->offset != offset)
-            fail(offset, "code reference is not an indexed code_item start");
+        const auto* found = item_at(code_items, offset, code_starts);
+        if (!found) fail(offset, "code reference is not an indexed code_item start");
         const uint64_t incoming = uint64_t(flags & 0x8 ? 0 : 1) + prototype.parameter_words;
         if (incoming != found->incoming) fail(offset + 2, "code ins_size does not match method parameters and receiver");
         if (check_debug_associations) {
@@ -944,7 +990,6 @@ private:
                 debug->parameters != prototype.parameters.size())
                 fail(debug->debug_offset, "debug parameter count does not match method prototype");
         }
-        next_code = static_cast<size_t>(found - code_items.begin()) + 1;
         return found->end;
     }
     uint32_t next_index(uint64_t& cursor, uint64_t end, uint32_t previous, uint32_t position, size_t count) const {

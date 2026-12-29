@@ -36,11 +36,73 @@ constexpr std::array<uint8_t, 256> widths{
     2,2,2,0,0,0,0,0,0,0,0,0,0,0,0,0,
     0,0,0,0,0,0,0,0,0,0,4,4,3,3,2,2,
 };
+constexpr bool in(uint8_t value, uint8_t lower, uint8_t upper) { return value >= lower && value <= upper; }
+constexpr bool invoke(uint8_t opcode) { return in(opcode, 0x6e, 0x72) || in(opcode, 0x74, 0x78) || in(opcode, 0xfa, 0xfd); }
+
+// Register operands by position: 4, 8 or 16 bit fields named after the DEX formats.
+enum class Form : uint8_t { none, a4, a8, a4_b4, a8_b16, a16_b16, a8_b8, a8_b8_c8, arguments };
+enum class Reference : uint8_t { none, string, type, field, invoke, constant };
+struct Shape {
+    Form form = Form::none;
+    Reference reference = Reference::none;
+    bool a = false, b = false, c = false; // Wide register pairs.
+    bool range = false, reserved = false, transfer = false;
+};
+constexpr Shape shape_of(uint8_t op) {
+    Shape s;
+    s.reserved = op == 0 || op == 0x0e || op == 0x29 || op == 0x2a || op == 3 || op == 6 || op == 9;
+    s.transfer = op == 0x26 || in(op, 0x28, 0x2c) || in(op, 0x32, 0x3d);
+    if (op == 1 || op == 4 || op == 7 || op == 0x21 || in(op, 0x7b, 0x8f) || in(op, 0xb0, 0xcf)) {
+        s.form = Form::a4_b4;
+        s.a = s.b = op == 4;
+        if (in(op, 0x7b, 0x8f)) {
+            s.a = op == 0x7d || op == 0x7e || op == 0x80 || op == 0x81 || op == 0x83 || op == 0x86 || op == 0x88 || op == 0x89 || op == 0x8b;
+            s.b = op == 0x7d || op == 0x7e || op == 0x80 || in(op, 0x84, 0x86) || in(op, 0x8a, 0x8c);
+        }
+        if (in(op, 0xb0, 0xcf)) { s.a = in(op, 0xbb, 0xc5) || in(op, 0xcb, 0xcf); s.b = in(op, 0xbb, 0xc2) || in(op, 0xcb, 0xcf); }
+    } else if (op == 2 || op == 5 || op == 8) {
+        s.form = Form::a8_b16; s.a = s.b = op == 5;
+    } else if (op == 3 || op == 6 || op == 9) {
+        s.form = Form::a16_b16; s.a = s.b = op == 6;
+    } else if (op == 0x12) {
+        s.form = Form::a4;
+    } else if (op == 0x20 || op == 0x23 || in(op, 0x32, 0x37) || in(op, 0x52, 0x5f) || in(op, 0xd0, 0xd7)) {
+        s.form = Form::a4_b4; s.a = op == 0x53 || op == 0x5a;
+    } else if (in(op, 0x2d, 0x31) || in(op, 0x44, 0x51) || in(op, 0x90, 0xaf)) {
+        s.form = Form::a8_b8_c8;
+        s.a = op == 0x45 || op == 0x4c;
+        s.b = s.c = in(op, 0x2f, 0x31);
+        if (in(op, 0x90, 0xaf)) {
+            s.a = s.b = in(op, 0x9b, 0xa5) || in(op, 0xab, 0xaf);
+            s.c = in(op, 0x9b, 0xa2) || in(op, 0xab, 0xaf);
+        }
+    } else if (in(op, 0xd8, 0xe2)) {
+        s.form = Form::a8_b8;
+    } else if (op == 0x24 || op == 0x25 || invoke(op)) {
+        s.form = Form::arguments;
+        s.range = op == 0x25 || in(op, 0x74, 0x78) || op == 0xfb || op == 0xfd;
+    } else if (op != 0 && op != 0x0e && !in(op, 0x28, 0x2a)) {
+        s.form = Form::a8;
+        s.a = op == 0x0b || op == 0x10 || in(op, 0x16, 0x19) || op == 0x61 || op == 0x68;
+    }
+    if (op == 0x1a || op == 0x1b) s.reference = Reference::string;
+    else if (op == 0x1c || op == 0x1f || op == 0x20 || in(op, 0x22, 0x25)) s.reference = Reference::type;
+    else if (in(op, 0x52, 0x6d)) s.reference = Reference::field;
+    else if (invoke(op)) s.reference = Reference::invoke;
+    else if (op == 0xfe || op == 0xff) s.reference = Reference::constant;
+    return s;
+}
+constexpr auto shapes = [] {
+    std::array<Shape, 256> table{};
+    for (unsigned op = 0; op < table.size(); ++op) table[op] = shape_of(static_cast<uint8_t>(op));
+    return table;
+}();
 
 class Decoder {
 public:
     Decoder(const DecodeInput& input, const DecodeOptions& options, std::pmr::memory_resource* resource)
-        : input(input), options(options), result(resource), byte_end(input.code_end ? input.code_end : input.dex.size()) {}
+        : input(input), options(options), result(resource), byte_end(input.code_end ? input.code_end : input.dex.size()),
+          boundaries(resource), payloads(resource), transfers(resource) {}
     DecodeResult run() {
         if (options.demand_mask & ~(Demand::strings | Demand::invokes | Demand::fields | Demand::numeric | Demand::array_data | Demand::switch_targets | Demand::branch_targets | Demand::method_constants | Demand::type_uses | Demand::opcode_list))
             fail(DecodeCode::unsupported, 0, "unknown required decoder capability");
@@ -63,8 +125,10 @@ public:
         result.validation_work = result.code_units;
         start = uint64_t(input.code_offset) + 16;
         byte_range(start, uint64_t(result.code_units) * 2);
+        stream = input.dex.data() + start;
+        if (!options.keep_instructions) boundaries.resize(result.code_units / 32 + 1);
         first_pass();
-        if (result.instructions.front().payload_kind != PayloadKind::none)
+        if (entry_payload)
             fail(DecodeCode::corrupt, 0, "method entry cannot be a payload");
         second_pass();
         exception_boundaries();
@@ -78,6 +142,14 @@ private:
     uint64_t start = 0;
     uint64_t byte_end;
     uint16_t registers = 0, outgoing = 0;
+    bool entry_payload = false;
+    const uint8_t* stream = nullptr; // The instruction stream, checked to hold code_units.
+    // Without an instruction list: one bit per instruction start, the payloads and
+    // the instructions with a branch or payload target, all in address order.
+    struct Payload { uint32_t pc; PayloadKind kind; };
+    std::pmr::vector<uint32_t> boundaries;
+    std::pmr::vector<Payload> payloads;
+    std::pmr::vector<uint32_t> transfers;
 
     [[noreturn]] void fail(DecodeCode code, uint32_t pc, const char* message) const {
         throw DecodeError(code, uint64_t(input.code_offset) + 16 + uint64_t(pc) * 2, pc, message);
@@ -102,8 +174,13 @@ private:
         if (pc > result.code_units || width > uint64_t(result.code_units) - pc)
             fail(DecodeCode::corrupt, pc, "instruction or payload exceeds insns_size");
     }
-    uint16_t unit(uint32_t pc) const { code_range(pc, 1); return read16(start + uint64_t(pc) * 2); }
-    uint32_t pair(uint32_t pc) const { code_range(pc, 2); return read32(start + uint64_t(pc) * 2); }
+    // The caller has checked that the unit is inside the instruction stream.
+    uint16_t raw(uint32_t pc) const {
+        const auto* p = stream + size_t(pc) * 2;
+        return static_cast<uint16_t>(uint16_t(p[0]) | (uint16_t(p[1]) << 8));
+    }
+    uint16_t unit(uint32_t pc) const { code_range(pc, 1); return raw(pc); }
+    uint32_t pair(uint32_t pc) const { code_range(pc, 2); return uint32_t(raw(pc)) | (uint32_t(raw(pc + 1)) << 16); }
     int32_t signed_pair(uint32_t pc) const { return std::bit_cast<int32_t>(pair(pc)); }
     void reg(uint32_t pc, uint32_t index, bool wide = false) const {
         const uint32_t width = wide ? 2 : 1;
@@ -121,10 +198,7 @@ private:
         result.payload_work += count;
         result.validation_work += count;
     }
-    static bool in(uint8_t value, uint8_t lower, uint8_t upper) { return value >= lower && value <= upper; }
-    static bool invoke(uint8_t opcode) { return in(opcode, 0x6e, 0x72) || in(opcode, 0x74, 0x78) || in(opcode, 0xfa, 0xfd); }
     void collect_numeric(uint32_t pc, uint8_t op, uint16_t first) {
-        if (!(options.demand_mask & Demand::numeric)) return;
         uint64_t bits = 0;
         uint8_t width = 32;
         auto kind = NumericKind::constant;
@@ -160,79 +234,64 @@ private:
         }
         result.numeric_literals.push_back({pc, bits, op, width, kind});
     }
-    void operands(uint32_t pc, uint8_t op, uint16_t first) {
+    // The whole instruction is already known to be inside the stream.
+    void operands(uint32_t pc, uint8_t op, uint16_t first, const Shape& shape) {
         const uint32_t a8 = first >> 8, a4 = a8 & 15, b4 = a8 >> 4;
-        if (op == 0 || op == 0x0e || op == 0x29 || op == 0x2a || op == 3 || op == 6 || op == 9) {
-            if (a8) fail(DecodeCode::corrupt, pc, "reserved instruction operand bits must be zero");
-        }
-        if (op == 1 || op == 4 || op == 7 || op == 0x21 || in(op, 0x7b, 0x8f) || in(op, 0xb0, 0xcf)) {
-            bool aw = op == 4, bw = op == 4;
-            if (in(op, 0x7b, 0x8f)) {
-                aw = op == 0x7d || op == 0x7e || op == 0x80 || op == 0x81 || op == 0x83 || op == 0x86 || op == 0x88 || op == 0x89 || op == 0x8b;
-                bw = op == 0x7d || op == 0x7e || op == 0x80 || in(op, 0x84, 0x86) || in(op, 0x8a, 0x8c);
-            }
-            if (in(op, 0xb0, 0xcf)) { aw = in(op, 0xbb, 0xc5) || in(op, 0xcb, 0xcf); bw = in(op, 0xbb, 0xc2) || in(op, 0xcb, 0xcf); }
-            reg(pc, a4, aw); reg(pc, b4, bw);
-        } else if (op == 2 || op == 5 || op == 8) {
-            reg(pc, a8, op == 5); reg(pc, unit(pc + 1), op == 5);
-        } else if (op == 3 || op == 6 || op == 9) {
-            reg(pc, unit(pc + 1), op == 6); reg(pc, unit(pc + 2), op == 6);
-        } else if (op == 0x12) {
-            reg(pc, a4);
-        } else if (op == 0x20 || op == 0x23 || in(op, 0x32, 0x37) || in(op, 0x52, 0x5f) || in(op, 0xd0, 0xd7)) {
-            reg(pc, a4, op == 0x53 || op == 0x5a); reg(pc, b4);
-        } else if (in(op, 0x2d, 0x31) || in(op, 0x44, 0x51) || in(op, 0x90, 0xaf)) {
-            bool aw = op == 0x45 || op == 0x4c;
-            bool bw = in(op, 0x2f, 0x31), cw = bw;
-            if (in(op, 0x90, 0xaf)) {
-                aw = bw = in(op, 0x9b, 0xa5) || in(op, 0xab, 0xaf);
-                cw = in(op, 0x9b, 0xa2) || in(op, 0xab, 0xaf);
-            }
-            reg(pc, a8, aw); reg(pc, unit(pc + 1) & 255, bw); reg(pc, unit(pc + 1) >> 8, cw);
-        } else if (in(op, 0xd8, 0xe2)) {
-            reg(pc, a8); reg(pc, unit(pc + 1) & 255);
-        } else if (op == 0x24 || op == 0x25 || invoke(op)) {
-            const bool range = op == 0x25 || in(op, 0x74, 0x78) || op == 0xfb || op == 0xfd;
-            const uint32_t count = range ? a8 : b4;
-            if (invoke(op) && count > outgoing) fail(DecodeCode::corrupt, pc, "invoke argument words exceed outs_size");
-            if (range) {
-                const uint32_t first_reg = unit(pc + 2);
-                if (first_reg > registers || count > uint32_t(registers) - first_reg)
+        if (shape.reserved && a8) fail(DecodeCode::corrupt, pc, "reserved instruction operand bits must be zero");
+        switch (shape.form) {
+        case Form::none: break;
+        case Form::a4: reg(pc, a4); break;
+        case Form::a8: reg(pc, a8, shape.a); break;
+        case Form::a4_b4: reg(pc, a4, shape.a); reg(pc, b4, shape.b); break;
+        case Form::a8_b16: reg(pc, a8, shape.a); reg(pc, raw(pc + 1), shape.b); break;
+        case Form::a16_b16: reg(pc, raw(pc + 1), shape.a); reg(pc, raw(pc + 2), shape.b); break;
+        case Form::a8_b8: reg(pc, a8); reg(pc, raw(pc + 1) & 255); break;
+        case Form::a8_b8_c8: reg(pc, a8, shape.a); reg(pc, raw(pc + 1) & 255, shape.b); reg(pc, raw(pc + 1) >> 8, shape.c); break;
+        case Form::arguments: {
+            const uint32_t count = shape.range ? a8 : b4;
+            if (shape.reference == Reference::invoke && count > outgoing) fail(DecodeCode::corrupt, pc, "invoke argument words exceed outs_size");
+            const uint16_t packed = raw(pc + 2);
+            if (shape.range) {
+                if (packed > registers || count > uint32_t(registers) - packed)
                     fail(DecodeCode::corrupt, pc, "range registers exceed registers_size");
             } else {
                 if (count > 5) fail(DecodeCode::corrupt, pc, "non-range argument count exceeds five");
-                const uint16_t packed = unit(pc + 2);
                 const std::array<uint32_t, 5> arguments{uint32_t(packed & 15), uint32_t((packed >> 4) & 15), uint32_t((packed >> 8) & 15), uint32_t(packed >> 12), a4};
                 for (uint32_t i = 0; i < count; ++i) reg(pc, arguments[i]);
             }
-        } else if (op != 0 && op != 0x0e && !in(op, 0x28, 0x2a)) {
-            reg(pc, a8, op == 0x0b || op == 0x10 || in(op, 0x16, 0x19) || op == 0x61 || op == 0x68);
+            break;
+        }
         }
 
-        if (op == 0x1a || op == 0x1b) {
-            const auto id = op == 0x1a ? uint32_t(unit(pc + 1)) : pair(pc + 1);
+        if (shape.reference == Reference::none) return;
+        const uint32_t id = op == 0x1b ? pair(pc + 1) : raw(pc + 1);
+        switch (shape.reference) {
+        case Reference::none: break;
+        case Reference::string:
             reference(pc, id, input.refs.strings);
             if (options.demand_mask & Demand::strings) result.string_uses.push_back({pc, id, op});
-        } else if (op == 0x1c || op == 0x1f || op == 0x20 || op == 0x22 || op == 0x23 || op == 0x24 || op == 0x25) {
-            const auto id=unit(pc + 1);reference(pc,id,input.refs.types);
-            if(options.demand_mask & Demand::type_uses){
-                if(result.validation_work==options.max_validation_work)fail(DecodeCode::budget,pc,"total decoder work limit exceeded");
-                ++result.validation_work;result.type_uses.push_back({pc,id,op});
+            break;
+        case Reference::type:
+            reference(pc, id, input.refs.types);
+            if (options.demand_mask & Demand::type_uses) {
+                if (result.validation_work == options.max_validation_work) fail(DecodeCode::budget, pc, "total decoder work limit exceeded");
+                ++result.validation_work; result.type_uses.push_back({pc, id, op});
             }
-        } else if (in(op, 0x52, 0x6d)) {
-            const auto id = unit(pc + 1);
+            break;
+        case Reference::field:
             reference(pc, id, input.refs.fields);
             if (options.demand_mask & Demand::fields) result.field_uses.push_back({pc, id, op});
-        } else if (invoke(op)) {
-            const auto id = unit(pc + 1);
+            break;
+        case Reference::invoke: {
             const bool custom = op == 0xfc || op == 0xfd, polymorphic = op == 0xfa || op == 0xfb;
             reference(pc, id, custom ? input.refs.call_sites : input.refs.methods);
-            const uint32_t proto = polymorphic ? uint32_t(unit(pc + 3)) : std::numeric_limits<uint32_t>::max();
+            const uint32_t proto = polymorphic ? uint32_t(raw(pc + 3)) : std::numeric_limits<uint32_t>::max();
             if (polymorphic) reference(pc, proto, input.refs.protos);
             if (options.demand_mask & Demand::invokes) result.invoke_sites.push_back({pc, id, proto, op,
                 custom ? ReferenceKind::call_site : polymorphic ? ReferenceKind::method_and_proto : ReferenceKind::method});
-        } else if (op == 0xfe || op == 0xff) {
-            const auto id = unit(pc + 1);
+            break;
+        }
+        case Reference::constant:
             reference(pc, id, op == 0xfe ? input.refs.method_handles : input.refs.protos);
             if (options.demand_mask & Demand::method_constants) {
                 if (result.validation_work == options.max_validation_work)
@@ -241,6 +300,7 @@ private:
                 result.method_constants.push_back({pc, id, a8, op,
                     op == 0xfe ? ConstantDomain::method_handle : ConstantDomain::method_type});
             }
+            break;
         }
     }
     uint32_t payload(uint32_t pc, uint16_t first) {
@@ -283,94 +343,119 @@ private:
         fail(DecodeCode::corrupt, pc, "unknown payload identifier");
     }
     void first_pass() {
-        for (uint32_t pc = 0; pc < result.code_units;) {
+        const bool keep = options.keep_instructions, numeric = (options.demand_mask & Demand::numeric) != 0;
+        uint32_t count = 0;
+        for (uint32_t pc = 0; pc < result.code_units; ++count) {
             check_cancel(pc);
-            if (result.instructions.size() >= options.max_instructions)
+            if (count >= options.max_instructions)
                 fail(DecodeCode::budget, pc, "instruction count work limit exceeded");
-            const auto first = unit(pc);
+            const auto first = raw(pc);
             const auto op = static_cast<uint8_t>(first);
             uint32_t width = widths[op];
             PayloadKind kind = PayloadKind::none;
             if (op == 0 && first != 0) {
                 width = payload(pc, first); kind = static_cast<PayloadKind>(first >> 8);
+                if (!pc) entry_payload = true;
+                if (!keep) payloads.push_back({pc, kind});
             } else {
                 if (width == 0) fail(DecodeCode::corrupt, pc, "reserved or optimized opcode is not standard DEX");
                 if ((op >= 0xfa && input.dex_version < 38) || (op >= 0xfe && input.dex_version < 39))
                     fail(DecodeCode::unsupported, pc, "opcode requires a newer DEX version");
                 code_range(pc, width);
-                operands(pc, op, first);
-                collect_numeric(pc, op, first);
+                const auto& shape = shapes[op];
+                operands(pc, op, first, shape);
+                if (numeric) collect_numeric(pc, op, first);
+                if (!keep && shape.transfer) transfers.push_back(pc);
             }
-            result.instructions.push_back({pc, width, op, kind});
+            if (keep) result.instructions.push_back({pc, width, op, kind});
+            else boundaries[pc / 32] |= uint32_t{1} << (pc % 32);
             pc += width;
         }
     }
-    const Instruction& target(uint32_t from, int64_t displacement, PayloadKind expected = PayloadKind::none) const {
+    // Whether an instruction or payload starts at pc, which is inside the stream.
+    bool boundary(uint32_t pc, PayloadKind& kind) const {
+        const auto before = [](const auto& item, uint32_t key) { return item.pc < key; };
+        if (options.keep_instructions) {
+            const auto found = std::lower_bound(result.instructions.begin(), result.instructions.end(), pc, before);
+            if (found == result.instructions.end() || found->pc != pc) return false;
+            kind = found->payload_kind;
+            return true;
+        }
+        if (!((boundaries[pc / 32] >> (pc % 32)) & 1u)) return false;
+        const auto found = std::lower_bound(payloads.begin(), payloads.end(), pc, before);
+        kind = found != payloads.end() && found->pc == pc ? found->kind : PayloadKind::none;
+        return true;
+    }
+    uint32_t target(uint32_t from, int64_t displacement, PayloadKind expected = PayloadKind::none) const {
         const int64_t destination = int64_t(from) + displacement;
         if (destination < 0 || destination >= result.code_units) fail(DecodeCode::corrupt, from, "branch target is outside code units");
         const auto pc = static_cast<uint32_t>(destination);
-        const auto found = std::lower_bound(result.instructions.begin(), result.instructions.end(), pc,
-            [](const Instruction& instruction, uint32_t key) { return instruction.pc < key; });
-        if (found == result.instructions.end() || found->pc != pc || found->payload_kind != expected)
+        PayloadKind kind = PayloadKind::none;
+        if (!boundary(pc, kind) || kind != expected)
             fail(DecodeCode::corrupt, from, "branch/payload target does not have the required instruction boundary and kind");
-        return *found;
+        return pc;
     }
     void second_pass() {
+        if (!options.keep_instructions) {
+            for (const auto pc : transfers) { check_cancel(pc); transfer(pc, static_cast<uint8_t>(raw(pc))); }
+            return;
+        }
         for (const auto& instruction : result.instructions) {
-            const auto pc = instruction.pc;
-            const auto op = instruction.opcode;
-            check_cancel(pc);
-            if (instruction.payload_kind != PayloadKind::none) continue;
+            check_cancel(instruction.pc);
+            if (instruction.payload_kind == PayloadKind::none && shapes[instruction.opcode].transfer)
+                transfer(instruction.pc, instruction.opcode);
+        }
+    }
+    void transfer(uint32_t pc, uint8_t op) {
+        if (op != 0x26 && op != 0x2b && op != 0x2c) {
             int64_t displacement = 0;
-            if (op == 0x28) displacement = std::bit_cast<int8_t>(static_cast<uint8_t>(unit(pc) >> 8));
-            else if (op == 0x29 || in(op, 0x32, 0x3d)) displacement = std::bit_cast<int16_t>(unit(pc + 1));
+            if (op == 0x28) displacement = std::bit_cast<int8_t>(static_cast<uint8_t>(raw(pc) >> 8));
             else if (op == 0x2a) displacement = signed_pair(pc + 1);
-            if (in(op, 0x28, 0x2a) || in(op, 0x32, 0x3d)) {
-                if (displacement == 0 && op != 0x2a) fail(DecodeCode::corrupt, pc, "zero branch offset is forbidden for this opcode");
-                const auto& destination = target(pc, displacement);
-                if (options.demand_mask & Demand::branch_targets) {
-                    if (result.validation_work == options.max_validation_work)
-                        fail(DecodeCode::budget, pc, "total decoder work limit exceeded");
-                    ++result.validation_work;
-                    result.branches.push_back({pc, destination.pc, op,
-                        in(op, 0x28, 0x2a) ? BranchKind::unconditional : BranchKind::conditional});
-                }
-            } else if (op == 0x26 || op == 0x2b || op == 0x2c) {
-                const auto kind = op == 0x26 ? PayloadKind::array_data : op == 0x2b ? PayloadKind::packed_switch : PayloadKind::sparse_switch;
-                const auto& table = target(pc, signed_pair(pc + 1), kind);
-                if (op == 0x26) {
-                    if (options.demand_mask & Demand::array_data) {
-                        const auto width = unit(table.pc + 1);
-                        const auto count = pair(table.pc + 2);
-                        // Charge each reference separately: one payload can be
-                        // shared by many fill-array-data instructions.
-                        payload_work(pc, count);
-                        const uint64_t base = start + (uint64_t(table.pc) + 4) * 2;
-                        byte_range(base, uint64_t(count) * width);
-                        for (uint32_t i = 0; i < count; ++i) {
-                            if ((i & 1023) == 0) check_cancel(pc);
-                            uint64_t bits = 0;
-                            const auto at = base + uint64_t(i) * width;
-                            for (uint32_t j = 0; j < width; ++j)
-                                bits |= uint64_t(input.dex[at + j]) << (j * 8);
-                            result.array_elements.push_back({pc, table.pc, i, bits, static_cast<uint8_t>(width)});
-                        }
-                    }
-                    continue;
-                }
-                const auto count = unit(table.pc + 1);
+            else displacement = std::bit_cast<int16_t>(raw(pc + 1));
+            if (displacement == 0 && op != 0x2a) fail(DecodeCode::corrupt, pc, "zero branch offset is forbidden for this opcode");
+            const auto destination = target(pc, displacement);
+            if (options.demand_mask & Demand::branch_targets) {
+                if (result.validation_work == options.max_validation_work)
+                    fail(DecodeCode::budget, pc, "total decoder work limit exceeded");
+                ++result.validation_work;
+                result.branches.push_back({pc, destination, op,
+                    in(op, 0x28, 0x2a) ? BranchKind::unconditional : BranchKind::conditional});
+            }
+            return;
+        }
+        const auto kind = op == 0x26 ? PayloadKind::array_data : op == 0x2b ? PayloadKind::packed_switch : PayloadKind::sparse_switch;
+        const auto table = target(pc, signed_pair(pc + 1), kind);
+        if (op == 0x26) {
+            if (options.demand_mask & Demand::array_data) {
+                const auto width = unit(table + 1);
+                const auto count = pair(table + 2);
+                // Charge each reference separately: one payload can be
+                // shared by many fill-array-data instructions.
                 payload_work(pc, count);
-                const uint32_t targets = table.pc + (op == 0x2b ? 4 : 2 + uint32_t(count) * 2);
+                const uint64_t base = start + (uint64_t(table) + 4) * 2;
+                byte_range(base, uint64_t(count) * width);
                 for (uint32_t i = 0; i < count; ++i) {
                     if ((i & 1023) == 0) check_cancel(pc);
-                    const auto& destination = target(pc, signed_pair(targets + i * 2));
-                    if (options.demand_mask & Demand::switch_targets) {
-                        const int32_t key = op == 0x2b
-                            ? static_cast<int32_t>(int64_t(signed_pair(table.pc + 2)) + i)
-                            : signed_pair(table.pc + 2 + i * 2);
-                        result.switch_cases.push_back({pc, table.pc, destination.pc, i, key, kind});
-                    }
+                    uint64_t bits = 0;
+                    const auto at = base + uint64_t(i) * width;
+                    for (uint32_t j = 0; j < width; ++j)
+                        bits |= uint64_t(input.dex[at + j]) << (j * 8);
+                    result.array_elements.push_back({pc, table, i, bits, static_cast<uint8_t>(width)});
                 }
+            }
+            return;
+        }
+        const auto count = unit(table + 1);
+        payload_work(pc, count);
+        const uint32_t targets = table + (op == 0x2b ? 4 : 2 + uint32_t(count) * 2);
+        for (uint32_t i = 0; i < count; ++i) {
+            if ((i & 1023) == 0) check_cancel(pc);
+            const auto destination = target(pc, signed_pair(targets + i * 2));
+            if (options.demand_mask & Demand::switch_targets) {
+                const int32_t key = op == 0x2b
+                    ? static_cast<int32_t>(int64_t(signed_pair(table + 2)) + i)
+                    : signed_pair(table + 2 + i * 2);
+                result.switch_cases.push_back({pc, table, destination, i, key, kind});
             }
         }
     }
@@ -427,9 +512,8 @@ private:
                 fail(DecodeCode::corrupt,begin,"invalid or overlapping try range");
             (void)target(0,begin);const uint32_t end=begin+length;
             if(end != result.code_units) {
-                const auto found=std::lower_bound(result.instructions.begin(),result.instructions.end(),end,
-                    [](const Instruction& instruction,uint32_t pc){return instruction.pc<pc;});
-                if(found==result.instructions.end()||found->pc!=end)
+                PayloadKind kind=PayloadKind::none;
+                if(!boundary(end,kind))
                     fail(DecodeCode::corrupt,end,"try end is inside an instruction or payload");
             }
             if(!std::binary_search(offsets.begin(),offsets.end(),handler))

@@ -44,6 +44,8 @@ struct DecodeOptions {
     uint64_t max_validation_work = UINT64_MAX;
     bool (*cancelled)(void*) noexcept = nullptr;
     void* cancel_context = nullptr;
+    // False leaves DecodeResult::instructions empty. Checks and all other rows are the same.
+    bool keep_instructions = true;
 };
 enum class PayloadKind : uint8_t { none = 0, packed_switch = 1, sparse_switch = 2, array_data = 3 };
 enum class ReferenceKind : uint8_t { method, call_site, method_and_proto };

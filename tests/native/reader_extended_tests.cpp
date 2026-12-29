@@ -125,6 +125,20 @@ int main(int argc, char** argv) {
         std::pmr::set_default_resource(previous);
         CHECK(resource.current == 0);
         ++passed;
+        std::cout << "checking code items far apart\n";
+        {
+            // The first item is 101 units long, so the second starts more than 128 bytes later.
+            const auto bytes = load(directory / "distant-code-items.dex");
+            const auto facts = dexmeguviz::read_metadata(bytes);
+            uint32_t first = 0, second = 0;
+            for (const auto& method : facts.methods) {
+                const uint32_t units = method.name == u"gamma" ? 2 : 101;
+                (units == 101 ? first : second) = method.code_offset;
+                CHECK(method.code_end >= method.code_offset + 16 + units * 2);
+            }
+            CHECK(first != 0 && second > first + 128);
+        }
+        ++passed;
         std::cout << "checking malformed metadata\n";
         const std::array<const char*, 16> malformed{
             "type-list-interior", "type-list-count-low", "type-list-count-high",

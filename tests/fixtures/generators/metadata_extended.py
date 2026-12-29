@@ -26,7 +26,7 @@ def checksums(data: bytearray) -> None:
     struct.pack_into("<I", data, 8, zlib.adler32(data[12:]) & 0xffffffff)
 
 
-def build() -> tuple[bytearray, dict]:
+def build(first_code_units: int = 1) -> tuple[bytearray, dict]:
     base, child, marker = "Lsample/Base;", "Lsample/Child;", "Lsample/Marker;"
     obj, thrown = "Ljava/lang/Object;", "Ljava/lang/Throwable;"
     type_names = ["I", "J", "V", base, child, marker, obj, thrown]
@@ -82,7 +82,8 @@ def build() -> tuple[bytearray, dict]:
     align()
     sections.append((0x2001, 2, len(image)))
     code_a = len(image)
-    image.extend(struct.pack("<HHHHIIH", 3, 3, 0, 0, 0, 1, 0x000e))
+    image.extend(struct.pack("<HHHHII", 3, 3, 0, 0, 0, first_code_units))
+    image.extend(bytes((first_code_units - 1) * 2) + struct.pack("<H", 0x000e))
     align()
     code_b = len(image)
     image.extend(struct.pack("<HHHHIIHH", 1, 0, 0, 1, 0, 2, 0, 0x000e))
@@ -156,6 +157,7 @@ def write_corpus(output: Path) -> dict:
                         "expected": "valid" if valid else "CorruptInput", "reason": reason})
 
     write("shared-items.dex", bytearray(base), True, "Shared parameter/interface lists and shared code item; valid local class topology; bounded catch-all metadata")
+    write("distant-code-items.dex", build(101)[0], True, "As shared-items, with the second code_item more than 128 bytes after the first")
 
     def change(name: str, edits, reason: str) -> None:
         data = bytearray(base)

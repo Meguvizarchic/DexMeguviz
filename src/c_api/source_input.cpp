@@ -147,9 +147,22 @@ void validate(const std::shared_ptr<EngineState>& e,const dmg_open_options* o,ui
     const uint64_t limit=o->max_source_bytes?o->max_source_bytes:e->max_source_bytes;
     if(length>limit||length>e->max_source_bytes||length>SIZE_MAX)throw BudgetExceeded();
 }
-void read_fd_bytes(std::pmr::vector<uint8_t>& bytes,int32_t fd,uint64_t offset,uint64_t length,bool validate_before_allocation=false){
+// File contents without the zero fill of a vector: every byte is read from the file before it is used.
+class FileBytes {
+public:
+    explicit FileBytes(std::pmr::memory_resource* resource):memory(resource){}
+    FileBytes(const FileBytes&)=delete;FileBytes& operator=(const FileBytes&)=delete;
+    ~FileBytes(){release();}
+    uint8_t* allocate(size_t count){release();if(count)data=static_cast<uint8_t*>(memory->allocate(count,1));size=count;return data;}
+    void release()noexcept{if(data)memory->deallocate(data,size,1);data=nullptr;size=0;}
+    std::span<const uint8_t> view()const noexcept{return {data,size};}
+private:
+    std::pmr::memory_resource* memory;uint8_t* data=nullptr;size_t size=0;
+};
+// allocate(length) provides the storage once the arguments allow it.
+template<class Allocate> void read_fd_bytes(int32_t fd,uint64_t offset,uint64_t length,bool validate_before_allocation,[[maybe_unused]] size_t workers,const Allocate& allocate){
     if(offset>INT64_MAX||length>uint64_t(INT64_MAX)-offset)throw Stop{DMG_INVALID_ARGUMENT};
-    if(!validate_before_allocation)bytes.resize(static_cast<size_t>(length));
+    uint8_t* bytes=validate_before_allocation?nullptr:allocate(static_cast<size_t>(length));
 #ifdef _WIN32
     struct InvalidParameterGuard {
         _invalid_parameter_handler old;
@@ -163,10 +176,10 @@ void read_fd_bytes(std::pmr::vector<uint8_t>& bytes,int32_t fd,uint64_t offset,u
     if(copy.value==INVALID_HANDLE_VALUE)throw Stop{DMG_INVALID_ARGUMENT};
     if(validate_before_allocation){BY_HANDLE_FILE_INFORMATION info{};if(GetFileType(copy.value)!=FILE_TYPE_DISK||!GetFileInformationByHandle(copy.value,&info)||(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY))throw Stop{DMG_INVALID_ARGUMENT};}
     LARGE_INTEGER size{};if(!GetFileSizeEx(copy.value,&size)||size.QuadPart<0||offset+length>static_cast<uint64_t>(size.QuadPart))throw Stop{DMG_INVALID_ARGUMENT};
-    if(validate_before_allocation)bytes.resize(static_cast<size_t>(length));
+    if(validate_before_allocation)bytes=allocate(static_cast<size_t>(length));
     for(uint64_t done=0;done<length;){
         DWORD count=static_cast<DWORD>(std::min<uint64_t>(65536,length-done)),read=0;OVERLAPPED op{};const auto at=offset+done;op.Offset=static_cast<DWORD>(at);op.OffsetHigh=static_cast<DWORD>(at>>32);
-        if(!ReadFile(copy.value,bytes.data()+done,count,&read,&op)){if(GetLastError()!=ERROR_IO_PENDING||!GetOverlappedResult(copy.value,&op,&read,TRUE))throw Stop{DMG_SOURCE_MISMATCH};}
+        if(!ReadFile(copy.value,bytes+done,count,&read,&op)){if(GetLastError()!=ERROR_IO_PENDING||!GetOverlappedResult(copy.value,&op,&read,TRUE))throw Stop{DMG_SOURCE_MISMATCH};}
         if(read!=count)throw Stop{DMG_SOURCE_MISMATCH};done+=read;
 #ifdef DMG_TEST_APK_FD_READ_BARRIER
         if(const auto hook=test_apk_fd_read_barrier.load(std::memory_order_acquire))hook(done);
@@ -194,12 +207,21 @@ void read_fd_bytes(std::pmr::vector<uint8_t>& bytes,int32_t fd,uint64_t offset,u
     if(validate_before_allocation)if(const auto hook=test_apk_fd_dup_barrier.load(std::memory_order_acquire))hook(copy.value);
 #endif
     struct stat info{};if(fstat(copy.value,&info)||!S_ISREG(info.st_mode)||info.st_size<0||offset+length>static_cast<uint64_t>(info.st_size))throw Stop{DMG_INVALID_ARGUMENT};
-    if(validate_before_allocation)bytes.resize(static_cast<size_t>(length));
-    for(uint64_t done=0;done<length;){const size_t count=static_cast<size_t>(std::min<uint64_t>(65536,length-done));auto n=pread(copy.value,bytes.data()+done,count,static_cast<off_t>(offset+done));if(n<0&&errno==EINTR)continue;if(n<=0)throw Stop{DMG_SOURCE_MISMATCH};done+=static_cast<uint64_t>(n);
+    if(validate_before_allocation)bytes=allocate(static_cast<size_t>(length));
 #ifdef DMG_TEST_APK_FD_READ_BARRIER
-        if(const auto hook=test_apk_fd_read_barrier.load(std::memory_order_acquire))hook(done);
+    if(test_apk_fd_read_barrier.load(std::memory_order_acquire))workers=1;
 #endif
-    }
+    // pread takes its own position, so parts of the file can be read side by side.
+    constexpr uint64_t part=uint64_t{1}<<20;
+    const auto failure=run_ordered(static_cast<size_t>(length/part+(length%part!=0)),workers,[&](size_t index){
+        const uint64_t end=std::min(length,(uint64_t(index)+1)*part);
+        for(uint64_t done=uint64_t(index)*part;done<end;){const size_t count=static_cast<size_t>(std::min<uint64_t>(65536,end-done));auto n=pread(copy.value,bytes+done,count,static_cast<off_t>(offset+done));if(n<0&&errno==EINTR)continue;if(n<=0)throw Stop{DMG_SOURCE_MISMATCH};done+=static_cast<uint64_t>(n);
+#ifdef DMG_TEST_APK_FD_READ_BARRIER
+            if(const auto hook=test_apk_fd_read_barrier.load(std::memory_order_acquire))hook(done);
+#endif
+        }
+    }).error;
+    if(failure)std::rethrow_exception(failure);
 #endif
 }
 }
@@ -248,7 +270,7 @@ dmg_status dmg_snapshot_open_borrowed(dmg_engine* e,const uint8_t* data,uint64_t
     },error);
 }
 dmg_status dmg_snapshot_open_fd(dmg_engine* e,int32_t fd,uint64_t offset,uint64_t length,const dmg_open_options* o,dmg_snapshot** out,dmg_error* error){
-    if(out)*out=nullptr;return guard([&]()->dmg_status{if(!e||!out||fd<0)return DMG_INVALID_ARGUMENT;validate(e->owner,o,length);auto s=state<Source>(e->owner);read_fd_bytes(s->bytes,fd,offset,length);prepare(*s,*o);*out=handle<dmg_snapshot>(e->owner,single_source(s,o->source_namespace));return DMG_OK;},error);
+    if(out)*out=nullptr;return guard([&]()->dmg_status{if(!e||!out||fd<0)return DMG_INVALID_ARGUMENT;validate(e->owner,o,length);auto s=state<Source>(e->owner);read_fd_bytes(fd,offset,length,false,1,[&](size_t count){s->bytes.resize(count);return s->bytes.data();});prepare(*s,*o);*out=handle<dmg_snapshot>(e->owner,single_source(s,o->source_namespace));return DMG_OK;},error);
 }
 dmg_status dmg_snapshot_open_sources(dmg_engine* engine,const dmg_source_spec* specs,uint32_t count,const dmg_source_set_options* options,dmg_snapshot** out,dmg_error* error){
     if(out)*out=nullptr;return guard([&]()->dmg_status{
@@ -317,12 +339,12 @@ dmg_status dmg_snapshot_open_apk_fds_v1(dmg_engine* engine,const dmg_apk_fd_spec
         auto dataset=state<Dataset>(e);dataset->namespace_key=bounded(options->source_namespace,"default");
         dataset->scope_complete=options->scope_complete!=0;dataset->inputs.reserve(count);uint64_t dex_bytes=0;
         for(uint32_t input_index=0;input_index<count;++input_index){
-            const auto& spec=specs[input_index];std::pmr::vector<uint8_t> owned(&e->source_resource);
-            read_fd_bytes(owned,spec.fd,spec.offset,spec.length,true);
+            const auto& spec=specs[input_index];FileBytes owned(&e->source_resource);
+            read_fd_bytes(spec.fd,spec.offset,spec.length,true,ordered_workers(e->max_threads),[&](size_t length){return owned.allocate(length);});
             dataset->inputs.emplace_back(&e->source_resource);auto& input=dataset->inputs.back();
             input.slot=bounded(spec.slot_key);input.role=bounded(spec.role,"source");input.allow_no_dex=spec.allow_no_dex!=0;
-            input.bytes=owned.size();input.digest.reserve(64);
-            ArchiveHash hash{owned,input.digest};
+            input.bytes=owned.view().size();input.digest.reserve(64);
+            ArchiveHash hash{owned.view(),input.digest};
             if(spec.expected_sha256){hash.run();if(bounded(spec.expected_sha256)!=input.digest)throw Stop{DMG_SOURCE_MISMATCH};}
             input.expected_verified=spec.expected_sha256!=nullptr;input.format=DMG_INPUT_APK;
             input.content="sha256:apk:v1:";number(input.content,input.bytes);input.content+=':';input.content.reserve(input.content.size()+64);
@@ -332,10 +354,10 @@ dmg_status dmg_snapshot_open_apk_fds_v1(dmg_engine* engine,const dmg_apk_fd_spec
             limits.max_central_directory_bytes=options->max_central_directory_bytes;limits.max_total_name_bytes=options->max_total_name_bytes;
             // Without an expected digest nothing waits for the hash, so it shares the extracting threads.
             archive::Beside beside;if(!hash.done)beside={ArchiveHash::call,&hash};
-            Selection selection;auto entries=archive::read(owned,limits,&e->source_resource,{}, {select_dex,&selection},beside);
+            Selection selection;auto entries=archive::read(owned.view(),limits,&e->source_resource,{}, {select_dex,&selection},beside);
             if(!hash.done)hash.run();
             input.content+=input.digest;
-            {std::pmr::vector<uint8_t> released(&e->source_resource);owned.swap(released);}
+            owned.release();
             if(selection.invalid)throw ReadError(ReadCode::corrupt,0,"noncanonical classesN.dex entry");
             if(entries.empty()&&!input.allow_no_dex)throw ReadError(ReadCode::corrupt,0,"APK code source contains no canonical DEX entries");
             if(entries.size()>options->max_sources-dataset->sources.size())throw BudgetExceeded();
