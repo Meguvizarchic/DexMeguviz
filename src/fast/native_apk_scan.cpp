@@ -7,7 +7,7 @@
 // Part I of LICENSE. Part I controls absolutely over Part II.
 
 #include "native_apk_scan.hpp"
-#include "miniz.h"
+#include "source/archive/zip_file.hpp"
 #include "source/sha256.hpp"
 #if defined(DMG_INFLATE_LIBDEFLATE)
 #include "libdeflate.h"
@@ -16,14 +16,10 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstring>
-#include <fstream>
-#include <limits>
 #include <mutex>
 #include <set>
 #include <stdexcept>
 #include <thread>
-#include <cstdlib>
-#include <cstddef>
 
 // Opt-in stage instrumentation for the Android fast path. Everything inside
 // DMG_STAGE_TIMING is compiled out of production builds, which keeps the
@@ -61,34 +57,10 @@ constexpr double kNsToMs=1.0/1e6;
 #endif
 [[noreturn]] void fail(const char* s){throw std::runtime_error(s);}
 void add(uint64_t& v,uint64_t n,uint64_t cap){if(n>cap || v>cap-n)fail("source-set byte limit");v+=n;}
-struct alignas(std::max_align_t) AllocHeader { size_t bytes; };
-struct Alloc { uint64_t used=0,limit=0; };
-void* alloc(void* opaque,size_t n,size_t size){
- auto& a=*static_cast<Alloc*>(opaque);if(size && n>SIZE_MAX/size)return nullptr;size_t bytes=n*size;
- if(bytes>SIZE_MAX-sizeof(AllocHeader) || bytes>a.limit || a.used>a.limit-bytes)return nullptr;
- auto* h=static_cast<AllocHeader*>(std::malloc(sizeof(AllocHeader)+bytes));if(!h)return nullptr;
- h->bytes=bytes;a.used+=bytes;void* p=h+1;std::memset(p,0,bytes);return p;
-}
-void release(void* opaque,void* ptr){if(!ptr)return;auto* h=static_cast<AllocHeader*>(ptr)-1;auto& a=*static_cast<Alloc*>(opaque);a.used-=h->bytes;std::free(h);}
-void* reallocate(void* opaque,void* ptr,size_t n,size_t size){
- if(!ptr)return alloc(opaque,n,size);if(size&&n>SIZE_MAX/size)return nullptr;auto bytes=n*size;
- auto& a=*static_cast<Alloc*>(opaque);auto* h=static_cast<AllocHeader*>(ptr)-1;const auto prior=h->bytes;
- if(bytes>SIZE_MAX-sizeof(AllocHeader)||bytes>a.limit||a.used-prior>a.limit-bytes)return nullptr;
- auto* next=static_cast<AllocHeader*>(std::realloc(h,sizeof(AllocHeader)+bytes));if(!next)return nullptr;
- next->bytes=bytes;a.used=a.used-prior+bytes;return next+1;
-}
-struct Reader {
- std::ifstream file;Alloc memory;mz_zip_archive zip{};bool open=false;
- static size_t read(void* ctx,mz_uint64 offset,void* data,size_t count){
-  auto& f=static_cast<Reader*>(ctx)->file;if(offset>uint64_t(std::numeric_limits<std::streamoff>::max())||count>size_t(std::numeric_limits<std::streamsize>::max()))return 0;
-  f.clear();f.seekg(static_cast<std::streamoff>(offset));if(!f)return 0;f.read(static_cast<char*>(data),static_cast<std::streamsize>(count));return static_cast<size_t>(f.gcount());
+struct Reader : dexmeguviz::archive::ZipFile {
+ Reader(const std::filesystem::path& p,uint64_t size,uint64_t cap):ZipFile(p,size,cap){
+  if(!found)fail("open archive");if(!open)fail("unsupported, corrupt or over-budget ZIP directory");
  }
- Reader(const std::filesystem::path& p,uint64_t size,uint64_t cap):file(p,std::ios::binary),memory{0,cap}{
-  if(!file)fail("open archive");zip.m_pRead=read;zip.m_pIO_opaque=this;zip.m_pAlloc=alloc;zip.m_pRealloc=reallocate;zip.m_pFree=release;zip.m_pAlloc_opaque=&memory;
-  if(!mz_zip_reader_init(&zip,size,0))fail("unsupported, corrupt or over-budget ZIP directory");open=true;
- }
- ~Reader(){if(open)mz_zip_reader_end(&zip);}
- Reader(const Reader&)=delete;Reader& operator=(const Reader&)=delete;
 };
 struct Identity {std::filesystem::path canonical;uint64_t size;std::filesystem::file_time_type modified;};
 Identity identity(const std::filesystem::path& p){
@@ -154,7 +126,7 @@ Inflate inflate_deflate(Reader& r,const mz_zip_archive_file_stat& st,std::vector
  if(st.m_method!=MZ_DEFLATED||!st.m_comp_size||st.m_uncomp_size!=out.size()||st.m_comp_size>SIZE_MAX||
     st.m_comp_size>scratch_cap(st.m_uncomp_size))return Inflate::kUnusable;
  uint8_t header[30];const mz_uint64 header_ofs=st.m_local_header_ofs;
- if(Reader::read(&r,header_ofs,header,sizeof(header))!=sizeof(header))return Inflate::kUnusable;
+ if(r.read(header_ofs,header,sizeof(header))!=sizeof(header))return Inflate::kUnusable;
  if(header[0]!=0x50||header[1]!=0x4b||header[2]!=0x03||header[3]!=0x04)return Inflate::kUnusable;
  const mz_uint64 name_len=mz_uint64(header[26])|(mz_uint64(header[27])<<8);
  const mz_uint64 extra_len=mz_uint64(header[28])|(mz_uint64(header[29])<<8);
@@ -162,7 +134,7 @@ Inflate inflate_deflate(Reader& r,const mz_zip_archive_file_stat& st,std::vector
  if(data_ofs>r.zip.m_archive_size||st.m_comp_size>r.zip.m_archive_size-data_ofs)return Inflate::kUnusable;
  const size_t comp_size=size_t(st.m_comp_size);
  compressed.resize(comp_size);
- if(Reader::read(&r,data_ofs,compressed.data(),comp_size)!=comp_size)return Inflate::kUnusable;
+ if(r.read(data_ofs,compressed.data(),comp_size)!=comp_size)return Inflate::kUnusable;
  if(libdeflate_deflate_decompress(decoder,compressed.data(),comp_size,out.data(),out.size(),nullptr)!=LIBDEFLATE_SUCCESS)return Inflate::kUnusable;
  // miniz folded this check into extraction; libdeflate does not compute CRCs, so
  // the existing hardware-accelerated mz_crc32 supplies the identical guarantee.

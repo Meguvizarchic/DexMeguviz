@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(DexMeguviz VERSION 1.2.0 LANGUAGES C CXX)
+project(DexMeguviz VERSION 1.2.3 LANGUAGES C CXX)
 option(DMG_BUILD_TESTS "Build host verification" ON)
 option(DMG_ENABLE_ASAN "Enable address sanitizer (compiler support required)" OFF)
 # Sanitizer switches are directory-wide: every target below, including third-party
@@ -584,6 +584,14 @@ if(DMG_BUILD_TESTS AND NOT ANDROID)
     target_compile_definitions(dmg_parallel_open_tests PRIVATE _ITERATOR_DEBUG_LEVEL=0)
     target_compile_options(dmg_parallel_open_tests PRIVATE /W4 /permissive- /utf-8)
   endif()
+  add_executable(dmg_zip_file_tests tests/native/zip_file_tests.cpp)
+  target_compile_features(dmg_zip_file_tests PRIVATE cxx_std_20)
+  target_include_directories(dmg_zip_file_tests PRIVATE src)
+  target_link_libraries(dmg_zip_file_tests PRIVATE dmg_miniz)
+  if(MSVC)
+    target_compile_options(dmg_zip_file_tests PRIVATE /W4 /permissive- /utf-8)
+  endif()
+  add_test(NAME zip_file COMMAND dmg_zip_file_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/generated/archive/multidex.apk")
   add_test(NAME parallel_open COMMAND dmg_parallel_open_tests
     "${CMAKE_SOURCE_DIR}/tests/fixtures/generated/minimal.dex"
     "${CMAKE_SOURCE_DIR}/tests/fixtures/generated/method_facts/method-uses.dex"

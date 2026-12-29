@@ -1,6 +1,6 @@
 # 可复现构建与候选核对
 
-本说明用于准备本地工程候选；执行命令本身不意味着交付验收、设备运行、性能或公开发布已完成。项目源码及原始夹具的分发许可尚待所有者决定。当前产品版本为 **1.2.0**（CMake `project(... VERSION)`、Android Maven 坐标与 `DMG_VERSION_STRING` 三处一致）；C ABI 契约版本仍为 `DMG_ABI_VERSION 1u`，与产品版本独立演进。
+本说明用于准备本地工程候选；执行命令本身不意味着交付验收、设备运行、性能或公开发布已完成。项目源码及原始夹具的分发许可尚待所有者决定。当前产品版本为 **1.2.3**（CMake `project(... VERSION)`、Android Maven 坐标与 `DMG_VERSION_STRING` 三处一致）；C ABI 契约版本仍为 `DMG_ABI_VERSION 1u`，与产品版本独立演进。
 
 ## 固定输入
 

@@ -10,6 +10,7 @@
 // the one-by-one loop: same sources, same identities, same first error, no leaked budget.
 #include "dexmeguviz/dexmeguviz.h"
 #include "execution/budget/account.hpp"
+#include "format/reader.hpp"
 #include "source/sha256.hpp"
 #include <algorithm>
 #include <atomic>
@@ -19,6 +20,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
+#include <optional>
 #include <random>
 #include <string>
 #include <system_error>
@@ -402,6 +405,72 @@ void concurrent_opens(const std::vector<Bytes>& dexes){
     for(auto& thread:threads)thread.join();
     CHECK(wrong==0&&engine.idle());
 }
+// Advances must not show: same smallest budget, errors and kept bytes as exact accounting.
+template<class Resource> std::string parse_within(const Bytes& dex,uint64_t limit,int64_t fail_allocation=-1,uint64_t* peak=nullptr,bool* injected=nullptr){
+    Account account(limit,0);std::string seen;
+    {
+        Resource memory(account,MemoryKind::facts);
+        test_fail_allocation_after(fail_allocation);
+        try{const auto facts=read_metadata(dex,&memory);if constexpr(requires{memory.settle();})memory.settle();seen="kept "+std::to_string(account.total())+" methods "+std::to_string(facts.methods.size());}
+        catch(const BudgetExceeded& error){seen=error.what();}
+        catch(const std::bad_alloc&){seen="bad_alloc";}
+        if(injected)*injected=test_allocations_left<0;
+        test_fail_allocation_after(-1);
+    }
+    CHECK(!account.total()&&account.peak()<=limit);if(peak)*peak=account.peak();return seen;
+}
+void advances(const std::vector<Bytes>& dexes,bool limits_only=false){
+    for(const auto& dex:dexes){
+        uint64_t exact=0,advanced=0;const auto expected=parse_within<AccountResource>(dex,1u<<30,-1,&exact);CHECK(expected.starts_with("kept "));
+        CHECK(parse_within<CreditResource>(dex,1u<<30,-1,&advanced)==expected&&advanced>=exact&&advanced<=exact+2*CreditResource::advance);
+        for(const uint64_t limit:{exact+CreditResource::advance,exact+1,exact,exact-1,exact*3/4,exact/2,exact/10,uint64_t(1)}){
+            const auto got=parse_within<CreditResource>(dex,limit);CHECK(got==parse_within<AccountResource>(dex,limit)&&(got==expected)==(limit>=exact));
+        }
+    }
+    if(limits_only)return;  // Failing every allocation in turn is quadratic, so only small files do it.
+    int64_t at=0;
+    for(bool injected=true;injected;++at){
+        CHECK(at<100000);const auto got=parse_within<CreditResource>(dexes[0],1u<<30,at,nullptr,&injected);
+        CHECK(got==parse_within<AccountResource>(dexes[0],1u<<30,at)&&(got=="bad_alloc")==injected);
+    }
+    CHECK(at>3);
+    // A tight budget and a failed system allocation together still leave nothing charged.
+    uint64_t exact=0;(void)parse_within<AccountResource>(dexes[0],1u<<30,-1,&exact);
+    for(int64_t i=0;i<at;++i)CHECK(parse_within<CreditResource>(dexes[0],exact,i)==parse_within<AccountResource>(dexes[0],exact,i));
+    // One allocation larger than an advance, returned in full; refused ones charge nothing.
+    {
+        Account account(10*CreditResource::advance,0);CreditResource memory(account,MemoryKind::facts);
+        const auto size=size_t(5*CreditResource::advance+1);void* block=memory.allocate(size,8);CHECK(account.total()==size);
+        void* small=memory.allocate(1,1);CHECK(account.total()==size+CreditResource::advance);
+        bool refused=false;try{(void)memory.allocate(size,8);}catch(const BudgetExceeded&){refused=true;}CHECK(refused&&account.total()==size+1);
+        memory.deallocate(block,size,8);CHECK(account.total()==1+CreditResource::advance);
+        memory.deallocate(small,1,1);memory.settle();CHECK(!account.total()&&!account.category(MemoryKind::facts));
+    }
+    // Parsed on one thread, released on another, all charging one account.
+    {
+        Account account(1u<<30,0);struct Parsed {CreditResource memory;std::optional<Facts> facts;explicit Parsed(Account& a):memory(a,MemoryKind::facts){}};
+        std::vector<std::unique_ptr<Parsed>> all;for(size_t i=0;i<dexes.size();++i)all.push_back(std::make_unique<Parsed>(account));
+        uint64_t kept=0;for(const auto& dex:dexes){Account own(1u<<30,0);AccountResource memory(own,MemoryKind::facts);const auto facts=read_metadata(dex,&memory);kept+=own.total();}
+        {std::vector<std::thread> threads;for(size_t t=0;t<4;++t)threads.emplace_back([&,t]{for(size_t i=t;i<all.size();i+=4){all[i]->facts.emplace(read_metadata(dexes[i],&all[i]->memory));all[i]->memory.settle();}});for(auto& thread:threads)thread.join();}
+        CHECK(account.total()==kept);
+        {std::vector<std::thread> threads;for(size_t t=0;t<4;++t)threads.emplace_back([&,t]{for(size_t i=(t+1)%4;i<all.size();i+=4)all[i].reset();});for(auto& thread:threads)thread.join();}
+        CHECK(!account.total()&&!account.category(MemoryKind::facts));
+    }
+    // The open entry gives unused credit back: an open snapshot owns exactly its facts.
+    {
+        Engine engine;const auto apk=make_apk(dexes);uint64_t kept=0;
+        for(const auto& dex:dexes){Account own(1u<<30,0);AccountResource memory(own,MemoryKind::facts);const auto facts=read_metadata(dex,&memory);kept+=own.total();}
+        dmg_source_spec input{sizeof(dmg_source_spec),DMG_ABI_VERSION,DMG_INPUT_APK,0,apk.data(),apk.size(),"base","base",nullptr};
+        dmg_source_set_options options{sizeof(dmg_source_set_options),DMG_ABI_VERSION,"parallel",1,64,64u<<20};
+        // A snapshot without DEX shows what its own empty indexes take.
+        const auto none=make_apk({});auto bare=input;bare.allow_no_dex=1;bare.data=none.data();bare.size=none.size();uint64_t own=0;
+        {dmg_snapshot* snapshot=nullptr;dmg_error error{};CHECK(dmg_snapshot_open_sources(engine.p,&bare,1,&options,&snapshot,&error)==DMG_OK);own=engine.stats().fact_bytes;dmg_snapshot_release(snapshot);CHECK(own<1024&&engine.idle());}
+        for(size_t workers:{size_t(1),size_t(4)}){
+            Mode mode(workers);dmg_snapshot* snapshot=nullptr;dmg_error error{};CHECK(dmg_snapshot_open_sources(engine.p,&input,1,&options,&snapshot,&error)==DMG_OK);
+            CHECK(engine.stats().fact_bytes==kept+own);dmg_snapshot_release(snapshot);CHECK(engine.idle());
+        }
+    }
+}
 // A fused batch scans the DEX entries on several threads. Rows, witnesses, counters and
 // limits must match the one-thread scan and separate scalar runs, however many threads start.
 std::string run_batch(dmg_snapshot* snapshot,const std::vector<dmg_query*>& queries,uint32_t flags){
@@ -467,6 +536,6 @@ void fused_queries(const std::vector<Bytes>& dexes){
 int main(int argc,char** argv){
     CHECK(argc>=5);--argc;  // The last file is large enough for parsing to set the memory peak.
     std::vector<Bytes> dexes;for(int i=0;i<12;++i)dexes.push_back(load(argv[1+i%(argc-1)]));
-    same_result(dexes);first_error(dexes);budget(dexes);budget(std::vector<Bytes>(12,load(argv[argc])));allocation_failures(dexes);descriptors(dexes);descriptor_digest(dexes);descriptor_inputs(dexes);concurrent_opens(dexes);fused_queries(dexes);
+    same_result(dexes);first_error(dexes);budget(dexes);budget(std::vector<Bytes>(12,load(argv[argc])));allocation_failures(dexes);descriptors(dexes);descriptor_digest(dexes);descriptor_inputs(dexes);advances(dexes);advances({load(argv[argc])},true);concurrent_opens(dexes);fused_queries(dexes);
     std::printf("parallel open OK, idle engine=%llu\n",static_cast<unsigned long long>(Engine().base));
 }

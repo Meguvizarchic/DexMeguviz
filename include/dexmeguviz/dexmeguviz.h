@@ -18,7 +18,7 @@ extern "C" {
 #define DMG_VERSION_MAJOR 1u
 #define DMG_VERSION_MINOR 2u
 #define DMG_VERSION_PATCH 0u
-#define DMG_VERSION_STRING "1.2.0"
+#define DMG_VERSION_STRING "1.2.3"
 #define DMG_ABI_VERSION 1u
 #define DMG_MAX_SOURCE_BYTES (16u * 1024u * 1024u)
 typedef struct dmg_snapshot dmg_snapshot;

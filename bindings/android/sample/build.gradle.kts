@@ -12,8 +12,8 @@ android {
         applicationId = "io.github.jichuo1.dexmeguviz.sample"
         minSdk = 27
         targetSdk = 37
-        versionCode = 2
-        versionName = "1.2.0"
+        versionCode = 3
+        versionName = "1.2.3"
         ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a") }
     }
     compileOptions {

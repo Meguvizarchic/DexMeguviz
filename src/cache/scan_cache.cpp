@@ -23,9 +23,8 @@
 // re-compared on read, so a renamed or truncated record is rejected instead of
 // served.
 #include "cache/scan_cache.hpp"
+#include "source/archive/zip_file.hpp"
 #include "source/sha256.hpp"
-
-#include "miniz.h"
 
 #ifdef _WIN32
 #define NOMINMAX
@@ -37,10 +36,8 @@
 #include <bit>
 #include <chrono>
 #include <climits>
-#include <cstdlib>
 #include <cstring>
 #include <fstream>
-#include <limits>
 #include <optional>
 #include <set>
 #include <unordered_map>
@@ -198,88 +195,9 @@ std::string file_digest(const std::filesystem::path& path, uint64_t* bytes_read)
 
 // --- bounded DEX-entry fingerprint of one archive --------------------------
 
-struct alignas(std::max_align_t) BlockHeader { size_t bytes; };
-struct Budget { uint64_t used = 0, limit = 0; };
-
-void* budget_alloc(void* opaque, size_t count, size_t size) {
-    auto& budget = *static_cast<Budget*>(opaque);
-    if (size && count > SIZE_MAX / size) return nullptr;
-    const size_t bytes = count * size;
-    if (bytes > SIZE_MAX - sizeof(BlockHeader) || bytes > budget.limit || budget.used > budget.limit - bytes)
-        return nullptr;
-    auto* header = static_cast<BlockHeader*>(std::malloc(sizeof(BlockHeader) + bytes));
-    if (!header) return nullptr;
-    header->bytes = bytes;
-    budget.used += bytes;
-    void* payload = header + 1;
-    std::memset(payload, 0, bytes);
-    return payload;
-}
-
-void budget_free(void* opaque, void* pointer) {
-    if (!pointer) return;
-    auto* header = static_cast<BlockHeader*>(pointer) - 1;
-    auto& budget = *static_cast<Budget*>(opaque);
-    budget.used -= header->bytes;
-    std::free(header);
-}
-
-void* budget_realloc(void* opaque, void* pointer, size_t count, size_t size) {
-    if (!pointer) return budget_alloc(opaque, count, size);
-    if (size && count > SIZE_MAX / size) return nullptr;
-    auto& budget = *static_cast<Budget*>(opaque);
-    auto* header = static_cast<BlockHeader*>(pointer) - 1;
-    const auto prior = header->bytes;
-    const size_t bytes = count * size;
-    if (bytes > SIZE_MAX - sizeof(BlockHeader) || bytes > budget.limit || budget.used - prior > budget.limit - bytes)
-        return nullptr;
-    auto* next = static_cast<BlockHeader*>(std::realloc(header, sizeof(BlockHeader) + bytes));
-    if (!next) return nullptr;
-    next->bytes = bytes;
-    budget.used = budget.used - prior + bytes;
-    return next + 1;
-}
-
-// Same reader contract as src/fast/native_apk_scan.cpp. This copy only reads
-// identity material and never touches that file.
-struct ZipReader {
-    std::ifstream file;
-    Budget budget;
-    mz_zip_archive zip{};
-    bool open = false;
-
-    static size_t read(void* context, mz_uint64 offset, void* data, size_t count) {
-        auto& self = *static_cast<ZipReader*>(context);
-        if (offset > uint64_t(std::numeric_limits<std::streamoff>::max()) ||
-            count > size_t(std::numeric_limits<std::streamsize>::max())) return 0;
-        self.file.clear();
-        self.file.seekg(static_cast<std::streamoff>(offset));
-        if (!self.file) return 0;
-        self.file.read(static_cast<char*>(data), static_cast<std::streamsize>(count));
-        return static_cast<size_t>(self.file.gcount());
-    }
-
-    ZipReader(const std::filesystem::path& path, uint64_t size, uint64_t cap)
-        : file(path, std::ios::binary), budget{0, cap} {
-        if (!file) return;
-        zip.m_pRead = read;
-        zip.m_pIO_opaque = this;
-        zip.m_pAlloc = budget_alloc;
-        zip.m_pRealloc = budget_realloc;
-        zip.m_pFree = budget_free;
-        zip.m_pAlloc_opaque = &budget;
-        open = mz_zip_reader_init(&zip, size, 0) != 0;
-    }
-    ~ZipReader() {
-        if (open) mz_zip_reader_end(&zip);
-    }
-    ZipReader(const ZipReader&) = delete;
-    ZipReader& operator=(const ZipReader&) = delete;
-};
-
 std::optional<std::vector<DexEntry>> dex_entries(const std::filesystem::path& path, uint64_t size,
                                                  uint64_t metadata_cap, uint32_t max_entries) {
-    ZipReader reader(path, size, metadata_cap);
+    archive::ZipFile reader(path, size, metadata_cap);
     if (!reader.open) return std::nullopt;
     const auto count = mz_zip_reader_get_num_files(&reader.zip);
     if (count > max_entries) return std::nullopt;

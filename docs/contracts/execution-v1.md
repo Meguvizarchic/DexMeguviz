@@ -4,11 +4,11 @@
 
 ## 资源与生命周期
 
-Engine使用分类PMR resource，先reserve再allocate；真实请求字节按source/facts/scratch/query/result/control计账，失败rollback，deallocate归还。预算不是RSS/PSS。Result/Batch保持Source、EngineState和resource，直到最后引用释放；Job终态不提前回收保留结果的费用。
+Engine使用分类PMR resource，先reserve再allocate；真实请求字节按source/facts/scratch/query/result/control计账，失败rollback，deallocate归还。metadata解析期间facts例外，按预支额度计入，未用部分每个DEX不超过128 KiB，解析后退还（见source.md）。预算不是RSS/PSS。Result/Batch保持Source、EngineState和resource，直到最后引用释放；Job终态不提前回收保留结果的费用。
 
 Engine根对象、标准运行库错误诊断、线程/同步原语内部内存、线程栈、allocator元数据、CLI输入/输出缓冲不纳入managed-bytes承诺。活动Job数量有独立上限；默认4、最多64。原同步入口默认16MiB source，显式Engine的默认source上限128MiB与owned预算256MiB可由调用者配置。borrowed地址字节有独立上限，不伪称由核心分配。
 
-不同分类与total是多个原子采样；并发读数不保证事务一致，静止后各项相加精确等于owned。peak指managed requested bytes峰值，非进程内存峰值。
+不同分类与total是多个原子采样；并发读数不保证事务一致，静止后各项相加精确等于owned。peak指managed requested bytes峰值（含metadata解析时未用的预支额度），非进程内存峰值。
 
 MSVC容器调试代理会在noexcept构造中分配，不能安全传递PMR预算异常；项目target统一使用_ITERATOR_DEBUG_LEVEL=0，实际ASan与显式checked reader提供本轮内存验证。没有修改BIL的编译设置。
 
