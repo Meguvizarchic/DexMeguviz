@@ -319,18 +319,24 @@ void sweep(const std::filesystem::path& root, const Shape& shape) {
     }
     CHECK(succeeded);
 }
-void sync_sweep(const std::filesystem::path& root, const Shape& shape) {
+// With one thread every failed allocation ends the query. With several, a failure while the
+// parallel scan is prepared or runs may leave the work to the one-thread scan instead, which
+// must then give the full result.
+void sync_sweep(const std::filesystem::path& root, const Shape& shape, uint32_t threads) {
     Context context; context.open(root, shape);
+    CHECK(dmg_engine_set_max_threads_v1(context.engine, threads) == DMG_OK);
     const auto before = stats(context.engine);
     bool succeeded = false;
+    uint32_t recovered = 0;
     for (int64_t fail_after = 0; fail_after < 8192; ++fail_after) {
         dmg_result* result = reinterpret_cast<dmg_result*>(uintptr_t(1));
         dmg_error error{};
         test_fail_allocation_after(fail_after);
         const auto status = dmg_query_execute(context.snapshot, context.query, &result, &error);
+        const bool failed = test_allocations_left < 0;
         test_fail_allocation_after(-1);
         if (status == DMG_OK) {
-            CHECK(fail_after > 5 && result != nullptr);
+            CHECK(result != nullptr && (threads > 1 || (!failed && fail_after > 5)));
             dmg_expand_info info{};
             CHECK(dmg_result_get_expand_info(result, &info, sizeof(info)) == DMG_OK);
             CHECK(info.outcome.execution_status == uint32_t(shape.limited ? DMG_BUDGET_EXCEEDED : DMG_OK));
@@ -340,13 +346,15 @@ void sync_sweep(const std::filesystem::path& root, const Shape& shape) {
             if (shape.limited) CHECK(info.graph.identity_count > shape.rows);
             dmg_result_release(result);
             same_resources(stats(context.engine), before);
+            if (failed) { ++recovered; continue; }
             succeeded = true;
+            std::cout << "PASS sync " << shape.name << " threads " << threads << ": " << fail_after << " allocations, " << recovered << " recovered\n";
             break;
         }
         CHECK(status == DMG_OUT_OF_MEMORY && result == nullptr);
         same_resources(stats(context.engine), before);
     }
-    CHECK(succeeded);
+    CHECK(succeeded && (recovered != 0) == (threads > 1));
 }
 void interrupt_before_commit(const std::filesystem::path& root, const Shape& shape, bool deadline) {
     Context context; context.open(root, shape);
@@ -395,7 +403,7 @@ int main(int argc, char** argv) {
         };
         for (const auto& shape : shapes) {
             sweep(root, shape);
-            sync_sweep(root, shape);
+            for (const uint32_t threads : {1u, 4u}) sync_sweep(root, shape, threads);
             if (shape.limited) {
                 interrupt_before_commit(root, shape, false);
                 interrupt_before_commit(root, shape, true);
