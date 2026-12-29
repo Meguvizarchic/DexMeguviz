@@ -100,10 +100,12 @@ void publish(const std::shared_ptr<JobState>& job,ResultOwner& batch,dmg_result_
     batch->info=info;batch->info.coverage=DMG_COVERAGE_PARTIAL;batch->info.decision=DMG_NOT_APPLICABLE;
     batch->info.candidates_count=static_cast<uint32_t>(batch->rows.size());
     const auto count=batch->info.candidates_count;
+    try{
 #if defined(DMG_TEST_UNIQUE_ONE_STREAM) && defined(DMG_TEST_JOB_COMMIT_BARRIER)
-    if(reference::unique_one_stream_shape(*job->query->plan))if(const auto hook=test_unique_one_publish_barrier.load(std::memory_order_acquire))hook(4);
+        if(reference::unique_one_stream_shape(*job->query->plan))if(const auto hook=test_unique_one_publish_barrier.load(std::memory_order_acquire))hook(4);
 #endif
-    try{job->queue.push_back(std::move(batch));}
+        job->queue.push_back(std::move(batch));
+    }
     catch(const std::bad_alloc&){
 #if defined(DMG_TEST_UNIQUE_ONE_STREAM) && defined(DMG_TEST_JOB_COMMIT_BARRIER)
         test_unique_one_queue_allocation_failed.store(true,std::memory_order_release);

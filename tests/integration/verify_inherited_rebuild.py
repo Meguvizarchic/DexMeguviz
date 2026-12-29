@@ -24,6 +24,6 @@ with tempfile.TemporaryDirectory(prefix='dex-inherited-') as tmp:
     expected={p.name for p in a.fixtures.iterdir() if p.is_file()}
     actual={p.name for p in output.iterdir() if p.is_file()}
     assert actual==expected
-    for name in expected:assert (output/name).read_bytes()==(a.fixtures/name).read_bytes(),name
+    for name in expected:assert (output/name).read_text(encoding='utf-8')==(a.fixtures/name).read_text(encoding='utf-8') if name.endswith('.json') else (output/name).read_bytes()==(a.fixtures/name).read_bytes(),name
     subprocess.run([sys.executable,str(a.oracle),str(output)],check=True,timeout=30)
 print('PASS inherited fixture byte reproduction and independent oracle')

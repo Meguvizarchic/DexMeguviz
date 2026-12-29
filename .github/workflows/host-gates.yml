@@ -59,5 +59,9 @@ jobs:
         run: cmake -S . -B build/ci -DCMAKE_BUILD_TYPE=Debug ${{ matrix.options }}
       - name: Build
         run: cmake --build build/ci --config Debug --parallel 4
+      - name: Require the ARM64 SHA-256 path
+        if: matrix.name == 'linux-arm64'
+        shell: bash
+        run: build/ci/dmg_sha256_tests | tee /dev/stderr | grep -q "hardware=1"
       - name: Test
         run: python tools/ci/run_ctest.py build/ci -C Debug --parallel 4 --timeout 600

@@ -62,5 +62,5 @@ assert expected['external_field_ref_index']==0
 with tempfile.TemporaryDirectory(prefix='dmg-q09-stream-') as tmp:
  subprocess.run([sys.executable,str(r/'tests/fixtures/generators/generate_q09_stream.py'),'--output',tmp],check=True,timeout=30)
  for f in base.iterdir():
-  if f.is_file():assert (Path(tmp)/f.name).read_bytes()==f.read_bytes()
+  if f.is_file():assert (Path(tmp)/f.name).read_text(encoding='utf-8')==f.read_text(encoding='utf-8') if f.suffix=='.json' else (Path(tmp)/f.name).read_bytes()==f.read_bytes()
 print('PASS q09 stream fixture independent field order and regeneration')

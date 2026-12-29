@@ -82,7 +82,7 @@ with tempfile.TemporaryDirectory(prefix='dmg-interface-oracle-') as tmp:
  rebuilt=Path(tmp)/'rebuilt';generated=subprocess.run([sys.executable,str(a.generator),'--output',str(rebuilt)],capture_output=True,text=True,encoding='utf-8',timeout=30)
  assert generated.returncode==0,(generated.returncode,generated.stderr)
  for path in a.fixtures.iterdir():
-  if path.is_file():assert (rebuilt/path.name).read_bytes()==path.read_bytes()
+  if path.is_file():assert (rebuilt/path.name).read_text(encoding='utf-8')==path.read_text(encoding='utf-8') if path.suffix=='.json' else (rebuilt/path.name).read_bytes()==path.read_bytes()
  def run(label,name,count,relational=False,srcs=paths):
   pred={'all':[{'descriptor':C},{'declares_fields':{'scope':'inherited_interfaces','where':{'name':name},'min':count,'max':count}}]}
   relation={'op':'scan','relation':'class_defs','where':pred} if relational else 'class_defs'

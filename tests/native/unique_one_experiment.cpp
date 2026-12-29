@@ -59,6 +59,10 @@ static void publish_hook(uint32_t point){
         return;
     }
     if(fault.load(std::memory_order_acquire)==static_cast<int>(point)){
+#ifdef __GLIBCXX__
+        // libstdc++ allocates the first deque block in the constructor, so the first push cannot fail.
+        if(point==4)throw std::bad_alloc();
+#endif
         test_fail_allocation_after(0);return;
     }
     gate(100+static_cast<int>(point));

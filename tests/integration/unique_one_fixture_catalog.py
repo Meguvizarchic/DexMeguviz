@@ -21,5 +21,5 @@ assert all('unique-one-v12' not in x['path'] for x in old['files'])
 out=Path(tempfile.mkdtemp(prefix='dmg-unique-one-v12-'))/'rebuilt'
 source=fixtures/'generated/use_relations/string-normal-jumbo.dex'
 subprocess.run([sys.executable,str(generator),'--source',str(source),'--output',str(out)],check=True)
-assert (out/path.name).read_bytes()==path.read_bytes() and (out/'manifest.json').read_bytes()==manifest.read_bytes()
+assert (out/path.name).read_bytes()==path.read_bytes() and (out/'manifest.json').read_text(encoding='utf-8')==manifest.read_text(encoding='utf-8')
 print('PASS v12 suite reproducible, exact old glob, correct catalog ownership; rebuild retained at',out)

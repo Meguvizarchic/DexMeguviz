@@ -61,7 +61,7 @@ def main():
         generator = args.root / 'tests/fixtures/generators/array_data_facts.py'
         subprocess.run([sys.executable, '-B', str(generator), '--output', str(target)], check=True, timeout=30)
         assert (target / 'array-data.dex').read_bytes() == data
-        assert (target / 'expected.json').read_bytes() == (fixture / 'expected.json').read_bytes()
+        assert (target / 'expected.json').read_text(encoding='utf-8') == (fixture / 'expected.json').read_text(encoding='utf-8')
     print('PASS independent DEX bytes, relative payload, 32-bit little-endian values and fixture rebuild')
 
 

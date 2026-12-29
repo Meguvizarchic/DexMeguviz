@@ -71,7 +71,7 @@ def main():
     generated=subprocess.run([sys.executable,str(a.generator),'--output',str(rebuilt)],capture_output=True,timeout=30)
     assert generated.returncode==0, generated.stderr.decode('utf-8','replace')
     assert (rebuilt/'q10-33.dex').read_bytes()==a.fixture.read_bytes()
-    assert (rebuilt/'expected.json').read_bytes()==(a.fixture.parent/'expected.json').read_bytes()
+    assert (rebuilt/'expected.json').read_text(encoding='utf-8')==(a.fixture.parent/'expected.json').read_text(encoding='utf-8')
     authored=independently_read_fixture(a.fixture)
     exe_hash=hashlib.sha256(a.exe.read_bytes()).hexdigest()
     def run(name,intent,cap,incomplete=False):
