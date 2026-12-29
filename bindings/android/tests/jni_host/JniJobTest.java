@@ -10,7 +10,7 @@ package io.github.jichuo1.dexmeguviz;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -45,7 +45,7 @@ public final class JniJobTest {
     }
     public static void main(String[] args)throws Exception {
         check(args.length==3,"fixture arguments");
-        byte[] first=Files.readAllBytes(Path.of(args[0])),second=Files.readAllBytes(Path.of(args[1])),resource=Files.readAllBytes(Path.of(args[2]));
+        byte[] first=Files.readAllBytes(Paths.get(args[0])),second=Files.readAllBytes(Paths.get(args[1])),resource=Files.readAllBytes(Paths.get(args[2]));
         var candidates=new ArrayList<NativeEngine.MethodCandidate>();NativeEngine.Job job;
         var set=NativeEngine.openRawDexSet(new byte[][]{first,second},new String[]{"base","split"});
         var snapshot=set.info().snapshotId;

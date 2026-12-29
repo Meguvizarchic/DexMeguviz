@@ -8,13 +8,13 @@
 
 package io.github.jichuo1.dexmeguviz;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
+import java.nio.file.Paths;
 public final class UnifiedSnapshotHostTest {
  static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);}
  public static void main(String[] args)throws Exception{
   check(args.length==1,"APK fixture required");long m=1024L*1024;
   ApkFdLimits limits=new ApkFdLimits(128*m,64*m,64*m,128*m,32*m,64*m,1000,16*m,8*m);
-  ApkMetadataPlan plan=ApkMetadataPlan.from(Path.of(args[0]).toAbsolutePath().toString(),null,null,false,null);
+  ApkMetadataPlan plan=ApkMetadataPlan.from(Paths.get(args[0]).toAbsolutePath().toString(),null,null,false,null);
   MethodSourceObservation.Observation saved;
   try(AndroidApkSources.Opened opened=AndroidApkSources.open(plan,null,limits)){
    String method="{\"schema_version\":1,\"relation\":\"method_defs\",\"where\":{\"name\":\"access\"}}";

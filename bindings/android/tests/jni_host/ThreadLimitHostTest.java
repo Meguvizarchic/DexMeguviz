@@ -13,6 +13,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 
 /** The thread limit of ApkFdLimits reaches the native opener and never changes what is returned. */
 public final class ThreadLimitHostTest {
@@ -48,8 +49,8 @@ public final class ThreadLimitHostTest {
     public static void main(String[] args) throws Exception {
         ApkFdLimits old = new ApkFdLimits(128 * MIB, 64 * MIB, 64 * MIB, 128 * MIB, 32 * MIB, 64 * MIB, 1000, 16 * MIB, 8 * MIB);
         check(old.maxThreads == 0, "the existing constructor stays automatic");
-        String expected = read(Path.of(args[0]), old);
-        for (int threads = 0; threads <= 4; threads++) check(read(Path.of(args[0]), limits(threads)).equals(expected), "results with threads=" + threads);
+        String expected = read(Paths.get(args[0]), old);
+        for (int threads = 0; threads <= 4; threads++) check(read(Paths.get(args[0]), limits(threads)).equals(expected), "results with threads=" + threads);
         for (int threads : new int[]{-1, 5, Integer.MIN_VALUE, Integer.MAX_VALUE}) {
             try { limits(threads); } catch (IllegalArgumentException refused) { continue; }
             throw new AssertionError("accepted threads=" + threads);

@@ -9,7 +9,7 @@
 package io.github.jichuo1.dexmeguviz;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Objects;
 public final class MethodBatchQueryHostTest {
@@ -22,7 +22,7 @@ public final class MethodBatchQueryHostTest {
   for(int i=0;i<a.candidateCount();++i){var x=a.candidate(i);var y=b.candidate(i);check(x.methodIndex==y.methodIndex&&x.sourceIndex==y.sourceIndex&&x.inputIndex==y.inputIndex&&Objects.equals(x.owner,y.owner)&&Objects.equals(x.name,y.name)&&Objects.equals(x.prototype,y.prototype)&&Objects.equals(x.sourceSlot,y.sourceSlot)&&Objects.equals(x.occurrenceId,y.occurrenceId),"result row identity");}
  }
  public static void main(String[] args)throws Exception{
-  check(args.length==2,"q03 and many-class fixtures");byte[] dex=Files.readAllBytes(Path.of(args[0]));
+  check(args.length==2,"q03 and many-class fixtures");byte[] dex=Files.readAllBytes(Paths.get(args[0]));
   byte[] body=bytes("{\"schema_version\":1,\"relation\":\"method_defs\",\"where\":{\"using_strings\":{\"all\":[{\"op\":\"exact\",\"value\":\"code-use-q03\"}]}}}");
   byte[] empty=bytes("{\"schema_version\":1,\"relation\":\"method_defs\",\"where\":{\"name\":\"doesNotExist\"}}");
   byte[] limit=bytes("{\"schema_version\":1,\"relation\":\"method_defs\",\"max_results\":1}");
@@ -51,7 +51,7 @@ public final class MethodBatchQueryHostTest {
   }finally{set.close();}
   check(saved.get(0).candidate(0).name!=null&&saved.size()==3,"copied lifetime");
   try(var one=NativeEngine.openRawDex(dex,"one")){var batch=MethodBatchQuery.execute(one,new byte[][]{body},0,0);equal(one.queryMethods(body),batch.get(0));}
-  byte[] large=Files.readAllBytes(Path.of(args[1]));try(var many=NativeEngine.openRawDex(large,"large")){
+  byte[] large=Files.readAllBytes(Paths.get(args[1]));try(var many=NativeEngine.openRawDex(large,"large")){
    int perRule=many.info().methodDefCount;check(perRule>128&&4096/perRule<32,"many-class fixture capacity");byte[][] group=new byte[32][];Arrays.fill(group,bytes("{\"schema_version\":1,\"relation\":\"method_defs\"}"));failure(4,4096/perRule,()->MethodBatchQuery.execute(many,group,0,0));
   }
   System.out.println("PASS method batch native sharing, scalar parity, failure index and bounds");

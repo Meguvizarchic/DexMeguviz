@@ -11,7 +11,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
-import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
@@ -20,7 +20,7 @@ import java.util.zip.ZipInputStream;
 public final class DexStreamSourcesTest {
  static void check(boolean x,String m){if(!x)throw new AssertionError(m);}
  public static void main(String[] args)throws Exception {
-  check(args.length==3,"fixtures");byte[] first=Files.readAllBytes(Path.of(args[0])),second=Files.readAllBytes(Path.of(args[1])),apk=Files.readAllBytes(Path.of(args[2]));check(!Arrays.equals(first,second),"distinct source fixtures");
+  check(args.length==3,"fixtures");byte[] first=Files.readAllBytes(Paths.get(args[0])),second=Files.readAllBytes(Paths.get(args[1])),apk=Files.readAllBytes(Paths.get(args[2]));check(!Arrays.equals(first,second),"distinct source fixtures");
   try(var set=NativeEngine.openRawDexSet(new byte[][]{first,second},new String[]{"first","second"})){
    var a=new ByteArrayOutputStream();var b=new ByteArrayOutputStream();long[] sizes=DexStreamExport.writeAll(set,new OutputStream[]{a,b},Math.max(first.length,second.length),(long)first.length+second.length,73);
    check(Arrays.equals(sizes,new long[]{first.length,second.length})&&Arrays.equals(a.toByteArray(),first)&&Arrays.equals(b.toByteArray(),second),"ordered distinct sources");

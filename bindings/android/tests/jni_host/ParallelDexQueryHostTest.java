@@ -29,7 +29,7 @@ public final class ParallelDexQueryHostTest {
   });
   if(result.sources!=2||seen.get()!=2||result.ordered.get(0).source.ordinal!=1||result.ordered.get(1).source.ordinal!=2||
      !result.ordered.get(0).source.inputSlot.equals("fixture")||result.ordered.get(0).value.equals(result.ordered.get(1).value))throw new AssertionError("source order or occurrence identity");
-  byte[] reflection=java.nio.file.Files.readAllBytes(java.nio.file.Path.of(args[1]));
+  byte[] reflection=java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(args[1]));
   var onlyReflection=ParallelDexQuery.map(apk,"fixture",TrustedApkDexSource.Policy.TRUSTED_IMMUTABLE_APK,limits,
       Arrays.asList(ParallelDexQuery.Rule.reflectionMethodUses(reflection)),32L<<20,true,0,0,(entry,snapshot,values)->{
        if(values.size()!=1||values.get(0).kind!=ParallelDexQuery.Kind.REFLECTION_METHOD_USES||values.get(0).reflection().executionStatus!=0)throw new AssertionError("reflection");return values.get(0).reflection().snapshotId;});

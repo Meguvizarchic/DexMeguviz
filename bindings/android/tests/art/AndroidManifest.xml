@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.jichuo1.dexmeguviz.art" android:versionCode="1" android:versionName="1">
+    <uses-sdk android:minSdkVersion="27" android:targetSdkVersion="34" />
+    <!-- A debuggable application runs with CheckJNI enabled. -->
+    <application android:label="DexMeguviz ART tests" android:allowBackup="false" android:debuggable="true" android:extractNativeLibs="true">
+        <activity android:name=".SuiteRunner$Screen" android:exported="true" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode" />
+    </application>
+    <instrumentation android:name=".SuiteRunner" android:targetPackage="io.github.jichuo1.dexmeguviz.art" />
+</manifest>

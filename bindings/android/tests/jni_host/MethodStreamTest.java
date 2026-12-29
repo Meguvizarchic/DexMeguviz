@@ -9,7 +9,7 @@
 import io.github.jichuo1.dexmeguviz.NativeEngine;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.Objects;
 
 public final class MethodStreamTest {
@@ -21,7 +21,7 @@ public final class MethodStreamTest {
         for(int i=0;i<a.candidateCount();++i){var x=a.candidate(i);var y=b.candidate(i);check(x.methodIndex==y.methodIndex&&x.accessFlags==y.accessFlags&&x.declarationOffset==y.declarationOffset&&x.codeOffset==y.codeOffset&&Objects.equals(x.owner,y.owner)&&Objects.equals(x.name,y.name)&&Objects.equals(x.prototype,y.prototype),"candidate");}
     }
     public static void main(String[] args)throws Exception{
-        byte[] a=Files.readAllBytes(Path.of(args[0])), b=Files.readAllBytes(Path.of(args[1]));
+        byte[] a=Files.readAllBytes(Paths.get(args[0])), b=Files.readAllBytes(Paths.get(args[1]));
         byte[][] queries={q("{\"schema_version\":1,\"relation\":\"method_defs\",\"where\":{\"name\":\"second\"}}"),q("{\"schema_version\":1,\"relation\":\"method_defs\",\"intent\":\"exists\",\"where\":{\"name\":\"absent\"}}")};
         NativeEngine.QueryResult retained;
         try(var session=NativeEngine.openMethodStream(queries,32L<<20,256L<<20)){

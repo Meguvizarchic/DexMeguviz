@@ -9,7 +9,7 @@
 package io.github.jichuo1.dexmeguviz;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
+import java.nio.file.Paths;
 
 public final class MethodSourceObservationHostTest {
  static void check(boolean value,String message){if(!value)throw new AssertionError(message);}
@@ -18,9 +18,14 @@ public final class MethodSourceObservationHostTest {
  static byte[] query(String intent,String extra){return ("{\"schema_version\":1,\"relation\":\"method_defs\",\"where\":{\"name\":\"marker\"},\"intent\":\""+intent+"\""+extra+"}").getBytes(StandardCharsets.UTF_8);}
  static ApkFdLimits limits(){long m=1024L*1024;return new ApkFdLimits(128*m,64*m,64*m,128*m,32*m,64*m,1000,16*m,8*m);}
  static ApkMetadataPlan plan(String base,String copy,String resource,ClassLoader loader,Object token){return ApkMetadataPlan.from("fixture.pkg",new ApkMetadataPlan.LoaderDeclaration(loader,token),base,new String[]{"copy","resource"},new String[]{copy,resource},false,new boolean[]{false,true});}
+ // ART loads the DEX of the fixture APK, a JVM its class files.
+ static ClassLoader loader(String path)throws Exception{
+  if(!"The Android Project".equals(System.getProperty("java.vendor")))return new URLClassLoader(new java.net.URL[]{Paths.get(path).toUri().toURL()},null);
+  return (ClassLoader)Class.forName("dalvik.system.PathClassLoader").getConstructor(String.class,ClassLoader.class).newInstance(path,null);
+ }
  public static void main(String[] args)throws Exception{
-  check(args.length==4,"base copy resource and classes directory");String base=Path.of(args[0]).toAbsolutePath().toString(),copy=Path.of(args[1]).toAbsolutePath().toString(),resource=Path.of(args[2]).toAbsolutePath().toString();System.clearProperty("dmg.observation.initialized");Object token=new Object();
-  try(URLClassLoader first=new URLClassLoader(new java.net.URL[]{Path.of(args[3]).toUri().toURL()},null);URLClassLoader second=new URLClassLoader(new java.net.URL[]{Path.of(args[3]).toUri().toURL()},null)){
+  check(args.length==4,"base copy resource and classes directory");String base=Paths.get(args[0]).toAbsolutePath().toString(),copy=Paths.get(args[1]).toAbsolutePath().toString(),resource=Paths.get(args[2]).toAbsolutePath().toString();System.clearProperty("dmg.observation.initialized");Object token=new Object();
+  {ClassLoader first=loader(args[3]),second=loader(args[3]);
    ApkMetadataPlan plan=plan(base,copy,resource,first,token);MethodSourceObservation.Observation saved;
    try(AndroidApkSources.Opened opened=AndroidApkSources.open(plan,null,limits())){
     MethodSourceObservation.Result observed=MethodSourceObservation.query(opened,query("enumerate",""));

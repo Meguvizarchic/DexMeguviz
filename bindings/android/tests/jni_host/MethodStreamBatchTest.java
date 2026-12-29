@@ -10,12 +10,12 @@ import io.github.jichuo1.dexmeguviz.MethodBatchQuery;
 import io.github.jichuo1.dexmeguviz.NativeEngine;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
+import java.nio.file.Paths;
 
 public final class MethodStreamBatchTest {
     static byte[] q(String s){return s.getBytes(StandardCharsets.UTF_8);}
     public static void main(String[] args)throws Exception {
-        byte[] dex=Files.readAllBytes(Path.of(args[0]));
+        byte[] dex=Files.readAllBytes(Paths.get(args[0]));
         byte[][] rules={q("{\"schema_version\":1,\"relation\":\"method_defs\",\"where\":{\"name\":\"second\"}}"),
             q("{\"schema_version\":1,\"relation\":\"method_defs\",\"intent\":\"exists\",\"where\":{\"name\":\"absent\"}}"),
             q("{\"schema_version\":1,\"relation\":\"method_defs\",\"max_results\":1}")};

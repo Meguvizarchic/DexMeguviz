@@ -9,7 +9,7 @@
 package io.github.jichuo1.dexmeguviz;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
+import java.nio.file.Paths;
 
 public final class JniGraphTest {
     static void check(boolean x,String why){if(!x)throw new AssertionError(why);}
@@ -19,7 +19,7 @@ public final class JniGraphTest {
     static String scan(String relation){return "{\"op\":\"scan\",\"relation\":\""+relation+"\"}";}
     static String join(String op){return "{\"op\":\""+op+"\",\"on\":\"local_owner\",\"left\":"+scan("method_defs")+",\"right\":"+scan("class_defs")+"}";}
     public static void main(String[] args)throws Exception{
-        byte[] dex=Files.readAllBytes(Path.of(args[0])), strings=Files.readAllBytes(Path.of(args[1]));GraphResult retained;
+        byte[] dex=Files.readAllBytes(Paths.get(args[0])), strings=Files.readAllBytes(Paths.get(args[1]));GraphResult retained;
         try(var snap=NativeEngine.openRawDexSet(new byte[][]{dex,dex},new String[]{"one","two"})){
             GraphResult g=snap.queryGraph(json(graph(join("join"))));retained=g;
             check(g.queryId.startsWith("query:v3:")&&g.coverage==1&&g.executionStatus==0,"status");
@@ -63,7 +63,7 @@ public final class JniGraphTest {
             for(int i=0;i<g.rowCount();i++){String v=g.row(i).entity.stringValue;check(v.equals(direct.candidate(i).stringValue),"string exact");empty|=v.isEmpty();nul|=v.indexOf('\0')>=0;}
             check(empty&&nul,"empty and embedded NUL");
         }
-        byte[] apk=Files.readAllBytes(Path.of(args[2])),resource=Files.readAllBytes(Path.of(args[3])),large=Files.readAllBytes(Path.of(args[4]));
+        byte[] apk=Files.readAllBytes(Paths.get(args[2])),resource=Files.readAllBytes(Paths.get(args[3])),large=Files.readAllBytes(Paths.get(args[4]));
         try(var empty=NativeEngine.openSources(new byte[][]{resource},new String[]{"resource"},new int[]{NativeEngine.SOURCE_APK},new boolean[]{true})){
             var g=empty.queryGraph(json(graph(scan("method_defs"))));check(g.sourceCount()==0&&g.inputCount()==1&&g.rowCount()==0&&g.coverage==1&&g.input(0).allowNoDex,"empty APK source");
         }

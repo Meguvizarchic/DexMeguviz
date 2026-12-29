@@ -9,7 +9,7 @@
 package io.github.jichuo1.dexmeguviz;
 import java.lang.reflect.*;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
+import java.nio.file.Paths;
 public final class MethodSourceObservationValidationTest {
  static void check(boolean b,String s){if(!b)throw new AssertionError(s);}
  static <T>T construct(Class<T> c,Class<?>[] types,Object...values)throws Exception{Constructor<T> k=c.getDeclaredConstructor(types);k.setAccessible(true);return k.newInstance(values);}
@@ -21,7 +21,7 @@ public final class MethodSourceObservationValidationTest {
  interface Action{void run()throws Exception;}
  static void bad(Action a)throws Exception{try{a.run();throw new AssertionError("forged metadata accepted");}catch(IllegalStateException expected){}}
  public static void main(String[] args)throws Exception{
-  check(args.length==3,"base/copy/resource");String base=Path.of(args[0]).toAbsolutePath().toString(),copy=Path.of(args[1]).toAbsolutePath().toString(),resource=Path.of(args[2]).toAbsolutePath().toString();long m=1024L*1024;ApkFdLimits limits=new ApkFdLimits(128*m,64*m,64*m,128*m,32*m,64*m,1000,16*m,8*m);
+  check(args.length==3,"base/copy/resource");String base=Paths.get(args[0]).toAbsolutePath().toString(),copy=Paths.get(args[1]).toAbsolutePath().toString(),resource=Paths.get(args[2]).toAbsolutePath().toString();long m=1024L*1024;ApkFdLimits limits=new ApkFdLimits(128*m,64*m,64*m,128*m,32*m,64*m,1000,16*m,8*m);
   ApkMetadataPlan plan=ApkMetadataPlan.from(base,new String[]{"copy","resource"},new String[]{copy,resource},false,new boolean[]{false,true});
   try(AndroidApkSources.Opened opened=AndroidApkSources.open(plan,null,limits)){
    var i=opened.snapshot.info();var q=opened.snapshot.queryMethods("{\"schema_version\":1,\"relation\":\"method_defs\",\"where\":{\"name\":\"marker\"},\"intent\":\"enumerate\"}".getBytes(StandardCharsets.UTF_8));var c=q.candidate(0);var sources=new NativeEngine.RawDexSourceInfo[]{i.source(0),i.source(1)};var inputs=new NativeEngine.InputInfo[]{i.input(0),i.input(1),i.input(2)};var values=new NativeEngine.MethodCandidate[]{q.candidate(0),q.candidate(1)};

@@ -10,7 +10,7 @@ package io.github.jichuo1.dexmeguviz;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.Objects;
 
 /** Host-only draft; requires the as-yet-unmerged ScopedMethodBatchQuery bridge. */
@@ -26,7 +26,7 @@ public final class ScopedMethodBatchHostTest {
   static void sameScope(ScopedMethodQuery.Scope a,ScopedMethodBatchQuery.Scope c){check(a.inputSlotCount()==c.inputSlotCount()&&a.sourceCount()==c.sourceCount(),"scope counts");for(int i=0;i<a.inputSlotCount();i++)check(a.inputSlot(i).equals(c.inputSlot(i)),"scope slot");for(int i=0;i<a.sourceCount();i++)check(a.sourceIndex(i)==c.sourceIndex(i),"source index");check(!c.snapshotScopeComplete&&!c.sourceScopeAuthenticated,"declaration boundary");}
   public static void main(String[] args)throws Exception {
     check(args.length==4,"base multidex APK, resource-only APK, code-use-q03 DEX, many-method DEX");
-    byte[] base=Files.readAllBytes(Path.of(args[0])),resource=Files.readAllBytes(Path.of(args[1])),dex=Files.readAllBytes(Path.of(args[2]));
+    byte[] base=Files.readAllBytes(Paths.get(args[0])),resource=Files.readAllBytes(Paths.get(args[1])),dex=Files.readAllBytes(Paths.get(args[2]));
     var set=NativeEngine.openSources(new byte[][]{base,resource,dex,dex},new String[]{"base","resource","a","b"},new int[]{NativeEngine.SOURCE_APK,NativeEngine.SOURCE_APK,NativeEngine.SOURCE_RAW_DEX,NativeEngine.SOURCE_RAW_DEX},new boolean[]{false,true,false,false});
     String strings="{\"using_strings\":{\"all\":[{\"op\":\"exact\",\"value\":\"code-use-q03\"}]}}";
     byte[] ab=q("[\"a\",\"b\"]",strings), missing=q("[\"a\",\"b\"]","{\"name\":\"not-present\"}"),
@@ -55,7 +55,7 @@ public final class ScopedMethodBatchHostTest {
     set.close();check(batch.get(0).candidate(0).name!=null&&batch.scope.inputSlot(0)!=null,"copied result after close");
     try{ScopedMethodBatchQuery.execute(set,new byte[][]{ab},0,0);throw new AssertionError("closed snapshot accepted");}catch(NativeEngine.NativeFailure expected){check(expected.status==7,"closed status");}
     try(var one=NativeEngine.openRawDex(dex,"one")){byte[] scoped=q("[\"one\"]",strings);var single=ScopedMethodBatchQuery.execute(one,new byte[][]{scoped},0,0);equal(ScopedMethodQuery.execute(one,scoped).query,single.get(0));}
-    byte[] many=Files.readAllBytes(Path.of(args[3]));try(var large=NativeEngine.openRawDex(many,"large")){
+    byte[] many=Files.readAllBytes(Paths.get(args[3]));try(var large=NativeEngine.openRawDex(many,"large")){
       int count=large.info().methodDefCount;check(count>128&&4096/count<32,"aggregate fixture");byte[] all=b("{\"schema_version\":1,\"relation\":\"method_defs\",\"scope\":{\"slots\":[\"large\"]}}");byte[][] rules=new byte[32][];java.util.Arrays.fill(rules,all);failAt(4,4096/count,()->ScopedMethodBatchQuery.execute(large,rules,0,0));
     }
     System.out.println("PASS scoped batch JNI: parity, per-source identity, failure and limits");
