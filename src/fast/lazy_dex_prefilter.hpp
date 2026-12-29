@@ -93,7 +93,6 @@ struct BodyScratch {
     std::vector<uint8_t> kinds;
     std::vector<Target> targets; // branch / payload-consuming instructions
 };
-struct MethodDescription { std::u16string owner,name,prototype; };
 struct QuerySpec {
     MethodFilter method;
     // AND between groups, OR within each group. Empty group is unsupported.
@@ -173,32 +172,6 @@ struct Reader {
         const auto append=[&](std::u16string value){if(value.size()>max_units-out.size())throw LimitError("prototype output limit");out+=value;};
         for(uint32_t i=0;i<count;++i)append(type_name(u16(uint64_t(list)+4+uint64_t(i)*2)));
         if(out.size()>=max_units)throw LimitError("prototype output limit");out+=u")";append(type_name(u32(at+4)));return out;
-    }
-    MethodDescription describe_method(uint32_t ref, size_t max_units=1048576) const {
-        if(ref>=methods.size)fail("method index");const auto at=uint64_t(methods.offset)+uint64_t(ref)*8;
-        return {type_name(u16(at)),string(u32(at+4)),prototype_text(u16(at+2),max_units)};
-    }
-    bool invoke_matches(const InvokePattern& pattern,const instructions::InvokeSite& site) const {
-        if(pattern.reference_kind < -1||pattern.reference_kind > 3)fail("unsupported reference kind");
-        const int kind=site.reference_kind==instructions::ReferenceKind::method?0:site.reference_kind==instructions::ReferenceKind::call_site?1:2;
-        if((pattern.reference_kind==-1&&kind==1)||(pattern.reference_kind>=0&&pattern.reference_kind!=3&&kind!=pattern.reference_kind))return false;
-        if(kind==1)return pattern.owner.op==TextOp::any&&pattern.name.op==TextOp::any&&pattern.returned.op==TextOp::any&&!pattern.parameters_enabled&&!pattern.min_parameters&&pattern.max_parameters==UINT32_MAX;
-        if(site.index>=methods.size)fail("invoked method index");const auto at=uint64_t(methods.offset)+uint64_t(site.index)*8;
-        const uint32_t owner=u16(at),proto=u16(at+2),name_index=u32(at+4);if(proto>=protos.size)fail("invoked prototype index");
-        if(!pattern.owner.matches(type_name(owner))||!pattern.name.matches(string(name_index)))return false;
-        const auto pat=uint64_t(protos.offset)+uint64_t(proto)*12;const auto return_id=u32(pat+4),list=u32(pat+8);
-        if(!pattern.returned.matches(type_name(return_id)))return false;const auto count=parameter_count(proto);
-        if(count<pattern.min_parameters||count>pattern.max_parameters||(pattern.parameters_enabled&&count!=pattern.parameters.size()))return false;
-        if(pattern.parameters_enabled)for(uint32_t i=0;i<count;++i)if(type_name(u16(uint64_t(list)+4+uint64_t(i)*2))!=pattern.parameters[i])return false;
-        return true;
-    }
-    std::vector<InvokeWitness> all_calls(const Row& row) const {
-        if(!row.code)return {};
-        instructions::DecodeInput input{b,row.code,version,{strings.size,types.size,fields.size,methods.size,protos.size,call_sites,method_handles},0,false};
-        instructions::DecodeOptions options;options.demand_mask=instructions::invokes;
-        const auto decoded=instructions::decode(input,options);std::vector<InvokeWitness> out;out.reserve(decoded.invoke_sites.size());
-        for(const auto& site:decoded.invoke_sites)out.push_back({site.pc,site.index,site.extra_proto,site.opcode,site.reference_kind});
-        return out;
     }
     // Instruction width table, byte-identical to the validating decoder's own
     // table (format/instructions/decoder.cpp). Kept here so the on-demand path
@@ -391,76 +364,6 @@ struct Reader {
             for(uint32_t i=0;i<count;++i)if(target_kind(int64_t(pc)+signed_pair(targets+i*2))!=1)return false;
         }
         return true;
-    }
-    template<class Emit> void for_each(const MethodFilter& filter,Emit emit) const {
-        if(filter.max_results==0)fail("result limit");
-        const auto ret=filter.return_enabled?find_type(filter.returned):0;if(filter.return_enabled&&ret==UINT32_MAX)return;
-        std::vector<uint32_t> wanted;if(filter.parameters_enabled)for(const auto& item:filter.parameters){auto id=find_type(item);if(id==UINT32_MAX)return;wanted.push_back(id);}
-        std::vector<int8_t> proto_match(protos.size,-1);
-        const auto matches=[&](uint32_t id){
-            if(id>=protos.size)fail("prototype index");auto& memo=proto_match[id];if(memo>=0)return memo!=0;
-            const uint64_t at=uint64_t(protos.offset)+uint64_t(id)*12;bool yes=!filter.return_enabled||u32(at+4)==ret;const uint32_t off=u32(at+8);
-            if(filter.min_parameters||filter.max_parameters!=UINT32_MAX){const auto n=parameter_count(id);yes=yes&&n>=filter.min_parameters&&n<=filter.max_parameters;}
-            if(filter.prototype.op!=TextOp::any)yes=yes&&filter.prototype.matches(prototype_text(id));
-            if(filter.parameters_enabled){if(off==0)yes=yes&&wanted.empty();else {require(off,4);const uint32_t n=u32(off);require(uint64_t(off)+4,uint64_t(n)*2);yes=yes&&n==wanted.size();if(yes)for(uint32_t i=0;i<n;++i)if(u16(uint64_t(off)+4+uint64_t(i)*2)!=wanted[i]){yes=false;break;}}}
-            memo=static_cast<int8_t>(yes);return yes;
-        };
-        for(uint32_t c=0;c<classes.size;++c){const uint64_t at=uint64_t(classes.offset)+uint64_t(c)*32;const uint32_t owner=u32(at),data=u32(at+24);auto name=type_name(owner);
-            if(!filter.owner.matches(name)||data==0)continue;
-            uint64_t cursor=data;uint32_t sizes[4];for(auto& n:sizes)n=leb(cursor);
-            if(uint64_t(sizes[0])+sizes[1]+sizes[2]+sizes[3]>uint64_t(b.size()))fail("member counts");
-            for(int g=0;g<4;++g){uint32_t prev=0;for(uint32_t i=0;i<sizes[g];++i){const uint64_t decl=cursor;const auto diff=leb(cursor);if(i&&diff==0)fail("duplicate member");if(diff>UINT32_MAX-prev)fail("member overflow");const auto id=prev+diff;prev=id;const auto flags=leb(cursor);
-                if(g<2)continue;const auto code=leb(cursor);if(id>=methods.size)fail("method index");const auto method_at=uint64_t(methods.offset)+uint64_t(id)*8;if(u16(method_at)!=owner)fail("method owner mismatch");
-                uint32_t projected=flags;if(filter.reflection_flags&&(filter.flags_enabled||filter.flags_contains)){const auto v=query::reflection_flags::project(flags,query::reflection_flags::Target::method);if(!v)fail("unknown reflection flags");projected=*v;}
-                if((projected&filter.flags_contains)==filter.flags_contains&&
-                   (filter.name.op==TextOp::any||filter.name.matches(string(u32(method_at+4))))&&matches(u16(method_at+2)))
-                    emit(Row{id,flags,static_cast<uint32_t>(decl),code});
-            }}
-        }
-    }
-    std::vector<Row> scan(const MethodFilter& filter) const {
-        std::vector<Row> out;
-        for_each(filter,[&](Row row){if(out.size()>=filter.max_results)fail("result limit");out.push_back(row);});
-        return out;
-    }
-    std::vector<Row> scan(std::u16string_view owner_prefix,std::u16string_view returned,const std::vector<std::u16string>& params) const {
-        MethodFilter f;f.owner={TextOp::prefix,std::u16string(owner_prefix)};f.return_enabled=true;f.returned=returned;
-        f.parameters_enabled=true;f.parameters=params;return scan(f);
-    }
-    // Candidate methods only: the caller must explicitly accept that untouched
-    // methods and sections remain unchecked. Decode selected bodies once per
-    // method and resolve only referenced symbols demanded by these predicates.
-    std::vector<MatchedMethod> scan_invokes(const MethodFilter& filter,const std::vector<InvokePattern>& required) const {
-        for(const auto& pattern:required){if(pattern.reference_kind < -1||pattern.reference_kind > 3)fail("unsupported reference kind");
-            if(pattern.reference_kind==1&&(pattern.owner.op!=TextOp::any||pattern.name.op!=TextOp::any||pattern.returned.op!=TextOp::any||pattern.parameters_enabled||pattern.min_parameters||pattern.max_parameters!=UINT32_MAX))fail("call-site symbol match unsupported");}
-        std::vector<MatchedMethod> out;
-        for_each(filter,[&](const Row& row){if(row.code==0)return;
-            instructions::DecodeInput input{b,row.code,version,{strings.size,types.size,fields.size,methods.size,protos.size,call_sites,method_handles},0,false};
-            instructions::DecodeOptions options;options.demand_mask=instructions::invokes;
-            const auto decoded=instructions::decode(input,options);
-            std::vector<InvokeWitness> witness;bool all=true;
-            for(const auto& pattern:required){bool found=false;
-                for(const auto& site:decoded.invoke_sites){
-                    const int kind=site.reference_kind==instructions::ReferenceKind::method?0:site.reference_kind==instructions::ReferenceKind::call_site?1:2;
-                    if((pattern.reference_kind==-1&&kind==1)||(pattern.reference_kind>=0&&pattern.reference_kind!=3&&kind!=pattern.reference_kind))continue;
-                    if(kind==1){if(pattern.owner.op!=TextOp::any||pattern.name.op!=TextOp::any||pattern.returned.op!=TextOp::any||pattern.parameters_enabled||pattern.min_parameters||pattern.max_parameters!=UINT32_MAX)continue;}
-                    else {
-                        if(site.index>=methods.size)fail("invoked method index");const auto at=uint64_t(methods.offset)+uint64_t(site.index)*8;
-                        const uint32_t owner=u16(at),proto=u16(at+2),name_index=u32(at+4);if(proto>=protos.size)fail("invoked prototype index");
-                        if(!pattern.owner.matches(type_name(owner))||!pattern.name.matches(string(name_index)))continue;
-                        const auto pat=uint64_t(protos.offset)+uint64_t(proto)*12;const auto return_id=u32(pat+4),list=u32(pat+8);
-                        if(!pattern.returned.matches(type_name(return_id)))continue;uint32_t n=0;if(list){require(list,4);n=u32(list);require(uint64_t(list)+4,uint64_t(n)*2);}
-                        if(n<pattern.min_parameters||n>pattern.max_parameters||(pattern.parameters_enabled&&n!=pattern.parameters.size()))continue;
-                        bool parameters_ok=true;if(pattern.parameters_enabled)for(uint32_t i=0;i<n;++i)if(type_name(u16(uint64_t(list)+4+uint64_t(i)*2))!=pattern.parameters[i]){parameters_ok=false;break;}
-                        if(!parameters_ok)continue;
-                    }
-                    witness.push_back({site.pc,site.index,site.extra_proto,site.opcode,site.reference_kind});found=true;break;
-                }
-                if(!found){all=false;break;}
-            }
-            if(all){if(out.size()>=filter.max_results)fail("result limit");out.push_back({row,std::move(witness)});}
-        });
-        return out;
     }
 
     // Opt-in candidate scan, NOT a drop-in implementation of QueryIR budgets,

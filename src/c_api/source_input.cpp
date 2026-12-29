@@ -93,12 +93,6 @@ uint32_t dex_ordinal(std::string_view name,bool& invalid)noexcept{
 }
 struct Selection {bool invalid=false;};
 bool select_dex(void* context,std::string_view name,uint32_t)noexcept{return dex_ordinal(name,static_cast<Selection*>(context)->invalid)!=0;}
-size_t open_workers()noexcept{
-#ifdef DMG_TEST_PREPARE_FAULTS
-    if(const size_t forced=test_prepare_workers)return std::min(forced,max_ordered_workers);
-#endif
-    return std::min<size_t>(max_ordered_workers,std::thread::hardware_concurrency());
-}
 // Appends one source per entry in order. Entries are independent, so their digests and
 // metadata are computed on a few threads. The outcome matches the one-by-one loop: that
 // loop finishes the work from the first entry whose parse or budget failed.
@@ -116,7 +110,7 @@ void append_entries(Dataset& dataset,InputRecord& input,uint32_t input_index,std
     };
     const auto append=[&](const std::shared_ptr<Source>& source){dataset.sources.push_back(source);dex_bytes+=source->view().size();++input.source_count;};
     size_t done=0;
-    const size_t workers=std::min(entries.size(),open_workers());
+    const size_t workers=std::min(entries.size(),ordered_workers());
     if(workers>1){
         std::pmr::vector<std::shared_ptr<Source>> ready(&e->scratch_resource);
         try{
@@ -269,7 +263,7 @@ dmg_status dmg_snapshot_open_sources(dmg_engine* engine,const dmg_source_spec* s
                 const dmg_open_options open{sizeof(dmg_open_options),DMG_ABI_VERSION,e->max_source_bytes,dataset->namespace_key.c_str(),input.slot.c_str(),nullptr};prepare(*source,open,&input.digest);
                 dex_bytes+=source->view().size();dataset->sources.push_back(std::move(source));input.source_count=1;input.container_checked=true;
             }else{
-                archive::Limits limits;limits.workers=open_workers();limits.max_archive_bytes=e->max_source_bytes;limits.max_entry_output_bytes=e->max_source_bytes;limits.max_total_output_bytes=max_dex_bytes-dex_bytes;
+                archive::Limits limits;limits.workers=ordered_workers();limits.max_archive_bytes=e->max_source_bytes;limits.max_entry_output_bytes=e->max_source_bytes;limits.max_total_output_bytes=max_dex_bytes-dex_bytes;
                 Selection selection;auto entries=archive::read(owned,limits,&e->source_resource,{}, {select_dex,&selection});
                 // Entries own verified bytes; the compressed input is no longer needed by the dataset.
                 {std::pmr::vector<uint8_t> released(&e->source_resource);owned.swap(released);}
@@ -318,7 +312,7 @@ dmg_status dmg_snapshot_open_apk_fds_v1(dmg_engine* engine,const dmg_apk_fd_spec
             if(spec.expected_sha256&&bounded(spec.expected_sha256)!=input.digest)throw Stop{DMG_SOURCE_MISMATCH};
             input.expected_verified=spec.expected_sha256!=nullptr;input.format=DMG_INPUT_APK;
             input.content="sha256:apk:v1:";number(input.content,input.bytes);input.content+=':';input.content+=input.digest;
-            archive::Limits limits;limits.workers=open_workers();limits.max_archive_bytes=options->max_archive_bytes;
+            archive::Limits limits;limits.workers=ordered_workers();limits.max_archive_bytes=options->max_archive_bytes;
             limits.max_entry_output_bytes=std::min(options->max_dex_bytes,e->max_source_bytes);
             limits.max_total_output_bytes=options->max_total_dex_bytes-dex_bytes;limits.max_entries=options->max_entries;
             limits.max_central_directory_bytes=options->max_central_directory_bytes;limits.max_total_name_bytes=options->max_total_name_bytes;

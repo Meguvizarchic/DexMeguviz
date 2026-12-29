@@ -30,7 +30,6 @@ constexpr size_t kEocdSize = 22;
 constexpr size_t kCentralSize = 46;
 constexpr size_t kLocalSize = 30;
 constexpr uint16_t kFlagEncrypted = 1u << 0;
-constexpr uint16_t kFlagDataDescriptor = 1u << 3;
 constexpr uint16_t kMethodStored = 0;
 constexpr uint16_t kMethodDeflate = 8;
 constexpr uint64_t kZip64Sentinel32 = 0xFFFFFFFFull;
@@ -39,9 +38,6 @@ constexpr uint64_t kZip64Sentinel16 = 0xFFFFull;
 uint16_t read16(const uint8_t* p) { return uint16_t(p[0] | (uint16_t(p[1]) << 8)); }
 uint32_t read32(const uint8_t* p) {
     return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
-}
-uint64_t read64(const uint8_t* p) {
-    return uint64_t(read32(p)) | (uint64_t(read32(p + 4)) << 32);
 }
 
 bool is_canonical_dex_ordinal(const std::string& name, uint32_t& ordinal) {

@@ -792,10 +792,13 @@ struct Scanner::Impl {
                 sections[i] = {header.u64(), header.u64()};
             }
             require(header.at == table);
+            // Compare by subtraction: stored offsets and lengths are untrusted and their
+            // sum can wrap. The size check above guarantees table <= size - trailer_bytes.
+            const uint64_t room = size - trailer_bytes - table;
             require(sections[0].first == table);
-            require(sections[1].first == table + sections[0].second);
-            require(sections[0].second == blob.size());
-            require(sections[1].first + sections[1].second == size - trailer_bytes);
+            require(sections[0].second == blob.size() && blob.size() <= room);
+            require(sections[1].first == table + blob.size());
+            require(sections[1].second == room - blob.size());
             const auto stored = body.subspan(static_cast<size_t>(sections[0].first),
                                              static_cast<size_t>(sections[0].second));
             require(std::equal(stored.begin(), stored.end(), blob.begin(), blob.end()));

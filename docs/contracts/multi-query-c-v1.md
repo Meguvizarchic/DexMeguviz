@@ -8,7 +8,7 @@
 
 Snapshot 已关闭或 Engine admission 已关闭时拒绝启动；通过 admission 的同步工作可完成，与现有同步调用相同。此接口不支持回调取消、deadline 或运行中取消；Engine shutdown 的 cancel_jobs 仅适用已有 Job。SourceSet 的 scope 仍是调用方静态声明，并非完整 ClassLoader 来源证明。
 
-`cache_bytes` 和 `max_cache_work` 分别限制临时缓存字节与缓存工作；任一为 0 则不启用事实缓存；单遍融合的共享解码不使用该缓存，也不受这两项限制（见下文）。Engine 预算不足无法保留缓存时回退标量，`arena_budget_unavailable` 可观察；批次 profile 的 `physical_collects` 仅统计接入缓存的 Evaluator 发起的事实收集及其共享解码尝试，不包含未接入缓存的图形或标量回退，因此不是整个批次的物理解码总数。`cache_hits`、`cache_builds` 及 `cache_work_charged` 分别记录本次缓存命中、条目建立和缓存工作，规则自身逻辑 profile 保持独立。已列举直接 profile，以及仅含单个 method_defs Scan 和 Filter/Label 祖先链的 v3/v17 关系图，在相同 source occurrence、全局与 Scan scope、实际作用域完整性、精确 demand、profile 和 capability 下可共享已完整复制的 strings/invokes/fields/numeric 事实。每个 Filter 的有效 scope 仅在该单扫描链中可安全归约到同一 Scan；未列举图形、profile、array/switch/branch 或未知 demand 回退标量。每个 Query 自己的文本匹配、逻辑工作上限、身份、scope 和结果状态独立执行。为避免并发预算变化掩盖已发生错误，公开入口不作批次失败后的整体重试。
+`cache_bytes` 和 `max_cache_work` 分别限制临时缓存字节与缓存工作；任一为 0 则不启用事实缓存；单遍融合的共享解码不使用该缓存，也不受这两项限制（见下文）。Engine 预算不足无法保留缓存时回退标量，`arena_budget_unavailable` 可观察；批次 profile 的 `physical_collects` 仅在启用缓存时统计：接入缓存的 Evaluator 发起的事实收集，以及融合扫描的共享解码尝试（含并行阶段和随后丢弃的扫描）；不包含未接入缓存的图形或标量回退，因此不是整个批次的物理解码总数，未启用缓存时为 0。`cache_hits`、`cache_builds` 及 `cache_work_charged` 分别记录本次缓存命中、条目建立和缓存工作，规则自身逻辑 profile 保持独立。已列举直接 profile，以及仅含单个 method_defs Scan 和 Filter/Label 祖先链的 v3/v17 关系图，在相同 source occurrence、全局与 Scan scope、实际作用域完整性、精确 demand、profile 和 capability 下可共享已完整复制的 strings/invokes/fields/numeric 事实。每个 Filter 的有效 scope 仅在该单扫描链中可安全归约到同一 Scan；未列举图形、profile、array/switch/branch 或未知 demand 回退标量。每个 Query 自己的文本匹配、逻辑工作上限、身份、scope 和结果状态独立执行。为避免并发预算变化掩盖已发生错误，公开入口不作批次失败后的整体重试。
 
 当 v3/v17 的整个关系树仅含 method_defs 的 Scan、Filter、Label、Union 和 Distinct，且所有 Scan 的显式 scope 标记与规范化 slot 列表完全相同时，也可在该图内及同批符合原键条件的其他规则之间共享事实。顶层 scope 仍单独参与缓存键，扫描来源 occurrence 和实际完整性仍须一致；空范围、显式范围及默认范围不因碰巧选中同一来源而合并。只缓存 checked 原始方法事实，不共享谓词结果、Unknown 或行见证；作用域不一致、其他算子、其他关系、use 事件及未支持需求一律回退。此图形检查本身消耗 `max_cache_work`，耗尽则回退，不改变 QueryIR 逻辑工作计数。更大的缓存或新图形可改变额外内存峰值、极紧预算下的错误顺序和性能；各项使用者仍须检查自己的结果、状态和资源预算。
 
@@ -25,6 +25,8 @@ Snapshot 已关闭或 Engine admission 已关闭时拒绝启动；通过 admissi
 `DMG_MULTI_FUSE_METHOD_ENUM_V1` 是 `dmg_multi_options_v1.flags` 的显式建议标志，默认 0 保持既有逐规则执行。仅当全部规则为 direct method_defs、query:v1、enumerate、无排序、无显式 scope、无继承/扩展/注解/方法类型、无取消回调，且所有 source 属于相同 Dataset 时进入外层逐 source/方法、内层逐规则的单遍；其余整体回退原标量路径。它保留每规则的 QueryID、逻辑 work 预算、Unknown、候选顺序、结果上限和独立错误；单遍不表示每谓词只算一次，也不表示所有指令只解码一次，事实缓存仍采用原独立额度/精确需求键。
 
 单遍内，需求仅含 strings/invokes/fields 的规则按需求并集共享同一方法的一次 checked 解码，并共用一份方法元数据视图；含其他需求的规则仍各自取得事实。共享解码遇到解码错误、Engine 预算不足，或规则剩余 work 不足以覆盖该次解码时，该规则退回自己的事实收集，错误码、偏移与逻辑 work 按标量记账；系统分配失败不重试，由触发该次解码的规则报告。解码缓冲和元数据筛选表是可选的加速存储，分配不到时只停用该存储，不使任何规则失败。各规则的 `methods_decoded`、`code_units` 与 `work_units` 仍是逻辑计数，不随共享减少。启用缓存时，批次 `physical_collects` 计入共享解码尝试；规则由共享解码满足时不访问事实缓存，因此 `cache_hits`、`cache_builds` 与 `cache_work_charged` 可以为 0，不能据此判断没有共享。
+
+快照含多个 DEX 且全部规则的需求仅含 strings/invokes/fields 时，单遍最多用 4 个线程（含调用线程，且不超过硬件线程数）分别扫描各 DEX，再按来源顺序合并；函数返回前所有线程均已结束，线程无法创建时由其余线程完成。每个 DEX 先按规则的完整上限扫描，某条规则在任一 DEX 出错、触及结果上限，或各 DEX 的 work、行数合计超过上限时，只有该规则丢弃并行结果并按来源顺序重新执行，其状态、错误与计数以重新执行为准。因此并行不改变各规则的候选、见证、逻辑计数和上限位置，但会提高临时内存峰值，被丢弃的扫描也计入批次 `physical_collects`；并行阶段遇到的 Engine 预算不足或系统分配失败，若重新执行时不再出现，则不会报告。
 
 Android 的 `MethodStream.queryMethodsBatch` 可对预编译的方法计划显式建议此标志，结果和限制见 `jni-method-stream-v1-draft.md`；`MethodBatchQuery.execute` 也传入此标志，`ScopedMethodBatchQuery.execute` 因含显式 scope 不传。规则超过 32 条或含 DEX 041 来源时同样整体回退，不另行报告。内存分配交错会改变 Engine 紧预算下的失败时机和峰值；执行不支持取消。`dmg_multi_batch_v1` 仍原子返回且保留默认的首个规则错误选择。此原型暂不保证所有失败路径或并发环境等价。
 

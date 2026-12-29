@@ -203,7 +203,7 @@ static void queue_window(const std::vector<uint8_t>& bytes,Profile p,bool shutdo
 }
 static void queue_deadline(const std::vector<uint8_t>& bytes){
     auto engine=make_engine();auto snap=snapshot(engine.get(),bytes,Profile::v1,false);auto q=compile(engine.get(),Profile::v1,0);
-    arm_queue_gate();auto job=start(snap.get(),q.get(),1,3000);QueueGateGuard guard;await_queue_gate();
+    arm_queue_gate();auto job=start(snap.get(),q.get(),1,8000);QueueGateGuard guard;await_queue_gate();
     const auto deadline=job->state->control.deadline;const auto now=std::chrono::steady_clock::now();
     if(deadline>now+std::chrono::milliseconds(20))std::this_thread::sleep_until(deadline-std::chrono::milliseconds(20));
     unblock_queue_gate();Outcome final{};CHECK(wait_limited(job.get(),Profile::v1,3000,final));

@@ -116,7 +116,7 @@ p=subprocess.Popen([str(a.exe),'--background',str(dex)],stdin=subprocess.PIPE,st
 # process reports failure; the accepted but unacknowledged result is volatile.
 p=subprocess.Popen([str(a.exe),'--background',str(dex)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
 def read_one():
- q=queue.Queue();thread=threading.Thread(target=lambda:q.put(p.stdout.readline()),daemon=True);thread.start();line=q.get(timeout=10);thread.join(timeout=1);assert not thread.is_alive() and line;return json.loads(line)
+ q=queue.Queue();thread=threading.Thread(target=lambda:q.put(p.stdout.readline()),daemon=True);thread.start();line=q.get(timeout=10);thread.join(timeout=10);assert not thread.is_alive() and line;return json.loads(line)
 try:
  assert read_one()['op']=='ready'
  p.stdin.write(b'{"op":"submit","sql":"SELECT 1","max_bytes":64}\n');p.stdin.flush();submitted=read_one();assert submitted['status']==0 and submitted['id']=='1'

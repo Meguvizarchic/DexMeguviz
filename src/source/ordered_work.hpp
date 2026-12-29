@@ -17,11 +17,17 @@
 #include <thread>
 #ifdef DMG_TEST_PREPARE_FAULTS
 #include <system_error>
-namespace dexmeguviz::runtime { extern std::atomic<size_t> test_prepare_thread_limit; }
+namespace dexmeguviz::runtime { extern std::atomic<size_t> test_prepare_workers, test_prepare_thread_limit; }
 #endif
 
 namespace dexmeguviz {
 inline constexpr size_t max_ordered_workers = 4;
+inline size_t ordered_workers() noexcept {
+#ifdef DMG_TEST_PREPARE_FAULTS
+    if (const size_t forced = runtime::test_prepare_workers) return std::min(forced, max_ordered_workers);
+#endif
+    return std::min<size_t>(max_ordered_workers, std::thread::hardware_concurrency());
+}
 struct FirstFailure {
     size_t index;
     std::exception_ptr error;

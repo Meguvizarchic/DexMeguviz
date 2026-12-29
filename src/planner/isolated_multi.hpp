@@ -56,9 +56,7 @@ public:
     reference::SharedFactsProfile profile()const{return value.result->shared;}
     std::string_view query_id(size_t index)const{return value.plans.at(index)->plan->id;}
     bool retried()const noexcept{return value.budget_retry;}
-    bool arena_unavailable()const noexcept{return value.arena_budget_unavailable;}
     reference::EntityKey row_key(size_t rule,size_t row)const{return candidate(rule,row).key();}
-    bool row_uncertain(size_t rule,size_t row)const{return candidate(rule,row).uncertain;}
     size_t witness_count(size_t rule,size_t row)const{return candidate(rule,row).witnesses.size();}
     reference::Witness witness(size_t rule,size_t row,size_t index)const{return candidate(rule,row).witnesses.at(index);}
     size_t binding_count(size_t rule,size_t row)const{return candidate(rule,row).bindings.size();}

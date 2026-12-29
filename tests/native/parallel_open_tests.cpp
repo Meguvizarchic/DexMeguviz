@@ -289,11 +289,71 @@ void concurrent_opens(const std::vector<Bytes>& dexes){
     for(auto& thread:threads)thread.join();
     CHECK(wrong==0&&engine.idle());
 }
+// A fused batch scans the DEX entries on several threads. Rows, witnesses, counters and
+// limits must match the one-thread scan and separate scalar runs, however many threads start.
+std::string run_batch(dmg_snapshot* snapshot,const std::vector<dmg_query*>& queries,uint32_t flags){
+    dmg_multi_options_v1 options{sizeof(options),DMG_ABI_VERSION,1u<<20,1000000,flags,0};
+    dmg_multi_batch_v1* batch=nullptr;uint32_t failed=0;dmg_error error{};std::string out;
+    const auto add=[&](uint64_t value){out+=std::to_string(value);out+=',';};
+    const auto text=[&](const uint16_t* data,uint64_t size){add(size);for(uint64_t i=0;i<size;++i)add(data[i]);};
+    const auto status=dmg_multi_execute_v1(snapshot,queries.data(),uint32_t(queries.size()),&options,&batch,&failed,&error);
+    // One rule over its limit fails the whole batch and names that rule.
+    if(status!=DMG_OK){CHECK(!batch);return "error "+std::to_string(status)+" rule "+std::to_string(failed)+" "+error.message;}
+    for(uint32_t rule=0;rule<queries.size();++rule){
+        dmg_result* result=nullptr;CHECK(dmg_multi_batch_get_result_v1(batch,rule,&result)==DMG_OK);
+        dmg_result_info info{};dmg_query_profile p{};CHECK(dmg_result_get_info(result,&info)==DMG_OK&&dmg_result_get_profile(result,&p)==DMG_OK);
+        out+="\nrule ";
+        for(const uint64_t value:{uint64_t(info.execution_status),uint64_t(info.coverage),uint64_t(info.decision),uint64_t(info.reason),uint64_t(info.candidates_count),uint64_t(info.visited_methods),uint64_t(info.total_methods)})add(value);
+        for(const uint64_t value:{p.work_units,p.fact_requests,p.methods_decoded,p.code_units,p.string_pool_lookups,p.invoke_sites,p.field_uses,p.declared_fields,p.matches_seen,p.sort_comparisons,uint64_t(p.scope_source_count),uint64_t(p.scope_complete),uint64_t(p.order_verified)})add(value);
+        for(uint32_t row=0;row<info.candidates_count;++row){
+            dmg_method_row method{};dmg_source_info origin{};uint32_t witnesses=0;
+            CHECK(dmg_result_get_method(result,row,&method)==DMG_OK&&dmg_result_get_origin(result,row,&origin)==DMG_OK&&dmg_result_get_witness_count(result,row,&witnesses)==DMG_OK);
+            out+="\n row ";add(origin.source_index);out+=origin.dex.occurrence_id;add(method.method_index);add(method.code_offset);
+            text(method.owner,method.owner_length);text(method.name,method.name_length);text(method.prototype,method.prototype_length);
+            for(uint32_t i=0;i<witnesses;++i){dmg_witness w{};CHECK(dmg_result_get_witness(result,row,i,&w)==DMG_OK);
+                for(const auto value:{w.kind,w.node_id,w.matched,w.dex_pc,w.opcode,w.reference_index,w.reference_kind,w.extra_proto,w.code_units})add(value);}
+        }
+        dmg_result_release(result);
+    }
+    dmg_multi_batch_release_v1(batch);return out;
+}
+void fused_queries(const std::vector<Bytes>& dexes){
+    Engine engine;const auto apk=stored_apk(dexes);
+    dmg_source_spec input{sizeof(dmg_source_spec),DMG_ABI_VERSION,DMG_INPUT_APK,0,apk.data(),apk.size(),"base","base",nullptr};
+    dmg_source_set_options options{sizeof(dmg_source_set_options),DMG_ABI_VERSION,"parallel",1,64,64u<<20};
+    dmg_snapshot* snapshot=nullptr;dmg_error error{};CHECK(dmg_snapshot_open_sources(engine.p,&input,1,&options,&snapshot,&error)==DMG_OK);
+    const std::string where[]={"true",R"({"name":"uses","using_strings":{"all":["used-string"]}})",R"({"using_strings":{"any":[{"op":"contains","value":"string"}]}})",R"({"invokes":{"all":[{"name":"sink"}]}})"};
+    const std::string limits[]={"",R"(,"max_results":1)",R"(,"max_results":3)",R"(,"max_work":1)",R"(,"max_work":200)",R"(,"max_work":2000)"};
+    size_t rows=0,errors=0;
+    for(const auto& limit:limits){
+        std::vector<dmg_query*> queries;
+        for(const auto& condition:where){
+            const auto json=R"({"schema_version":1,"relation":"method_defs","where":)"+condition+limit+"}";dmg_query* query=nullptr;
+            const auto status=dmg_query_compile_json(engine.p,reinterpret_cast<const uint8_t*>(json.data()),json.size(),&query,&error);
+            if(status!=DMG_OK)std::fprintf(stderr,"%s: %s\n",json.c_str(),error.message);
+            CHECK(status==DMG_OK);queries.push_back(query);
+        }
+        std::string expected;{Mode mode(1);expected=run_batch(snapshot,queries,DMG_MULTI_FUSE_METHOD_ENUM_V1);CHECK(expected==run_batch(snapshot,queries,0));}
+        rows+=expected.find("\n row ")!=std::string::npos;errors+=expected.starts_with("error ");
+        for(int repeat=0;repeat<10;++repeat)for(size_t threads:{size_t(0),size_t(1),size_t(2),SIZE_MAX}){
+            Mode mode(4,threads);CHECK(run_batch(snapshot,queries,DMG_MULTI_FUSE_METHOD_ENUM_V1)==expected);
+        }
+        {
+            Mode mode(4);std::atomic<int> different{0};std::vector<std::thread> callers;
+            for(int i=0;i<4;++i)callers.emplace_back([&]{for(int repeat=0;repeat<5;++repeat)if(run_batch(snapshot,queries,DMG_MULTI_FUSE_METHOD_ENUM_V1)!=expected)++different;});
+            for(auto& caller:callers)caller.join();
+            CHECK(!different);
+        }
+        for(auto* query:queries)dmg_query_release(query);
+    }
+    CHECK(rows&&errors);std::printf("fused batches with rows=%zu with errors=%zu\n",rows,errors);
+    dmg_snapshot_release(snapshot);CHECK(engine.idle());
+}
 }
 
 int main(int argc,char** argv){
     CHECK(argc>=5);--argc;  // The last file is large enough for parsing to set the memory peak.
     std::vector<Bytes> dexes;for(int i=0;i<12;++i)dexes.push_back(load(argv[1+i%(argc-1)]));
-    same_result(dexes);first_error(dexes);budget(dexes);budget(std::vector<Bytes>(12,load(argv[argc])));allocation_failures(dexes);descriptors(dexes);concurrent_opens(dexes);
+    same_result(dexes);first_error(dexes);budget(dexes);budget(std::vector<Bytes>(12,load(argv[argc])));allocation_failures(dexes);descriptors(dexes);concurrent_opens(dexes);fused_queries(dexes);
     std::printf("parallel open OK, idle engine=%llu\n",static_cast<unsigned long long>(Engine().base));
 }

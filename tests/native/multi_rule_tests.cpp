@@ -7,21 +7,25 @@
 // Part I of LICENSE. Part I controls absolutely over Part II.
 
 #include "planner/multi_rule.hpp"
+#include "execution/budget/account.hpp"
 #include <array>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <vector>
 using namespace dexmeguviz;
 #define CHECK(x) do{if(!(x))throw std::runtime_error("multi-rule line "+std::to_string(__LINE__)+": " #x);}while(0)
+// Locked because lanes of a parallel scan allocate from several threads.
 struct Memory:std::pmr::memory_resource{
- size_t used=0,peak=0,calls=0;size_t fail_at=SIZE_MAX;
+ std::mutex mutex;
+ size_t used=0,peak=0,calls=0;size_t fail_at=SIZE_MAX,limit=SIZE_MAX;
  std::vector<std::pair<size_t,size_t>> requests,releases;
- void* do_allocate(size_t n,size_t a)override{requests.emplace_back(n,a);if(calls++==fail_at)throw std::bad_alloc();auto p=std::pmr::new_delete_resource()->allocate(n,a);used+=n;peak=std::max(peak,used);return p;}
- void do_deallocate(void* p,size_t n,size_t a)override{releases.emplace_back(n,a);CHECK(used>=n);used-=n;std::pmr::new_delete_resource()->deallocate(p,n,a);}
+ void* do_allocate(size_t n,size_t a)override{std::lock_guard lock(mutex);requests.emplace_back(n,a);if(calls++==fail_at)throw std::bad_alloc();if(n>limit||used>limit-n)throw BudgetExceeded();auto p=std::pmr::new_delete_resource()->allocate(n,a);used+=n;peak=std::max(peak,used);return p;}
+ void do_deallocate(void* p,size_t n,size_t a)override{std::lock_guard lock(mutex);releases.emplace_back(n,a);CHECK(used>=n);used-=n;std::pmr::new_delete_resource()->deallocate(p,n,a);}
  bool do_is_equal(const std::pmr::memory_resource& o)const noexcept override{return this==&o;}
 };
 static std::vector<uint8_t> read(const std::filesystem::path& p){std::ifstream f(p,std::ios::binary);CHECK(f.good());return {std::istreambuf_iterator<char>(f),{}};}
@@ -303,7 +307,7 @@ int main(int argc,char** argv){try{
   // lane demands none; neither may consume the shared decode.
   plans[9].demand_mask|=instructions::Demand::array_data;plans[10].demand_mask=0;
   std::vector<const query::Plan*> shareable,mixed;for(auto& plan:plans){mixed.push_back(&plan);if(&plan<&plans[9])shareable.push_back(&plan);}
-  auto fused=[&](const std::vector<const query::Plan*>& set,const reference::DatasetView& dataset,std::span<std::byte> cache,uint64_t cache_work){
+  auto fused=[&](const std::vector<const query::Plan*>& set,const reference::DatasetView& dataset,std::span<std::byte> cache,uint64_t cache_work,bool threads=true){
    std::vector<Memory> scalar_memory(set.size()),fused_memory(set.size());Memory scalar_coord,fused_coord;
    std::vector<std::string> ids;for(size_t i=0;i<set.size();++i)ids.push_back("lane"+std::to_string(i));
    std::vector<planner::Rule> scalar,lanes;for(size_t i=0;i<set.size();++i){scalar.push_back({ids[i],set[i],&scalar_memory[i],{}});lanes.push_back({ids[i],set[i],&fused_memory[i],{},true});}
@@ -311,7 +315,10 @@ int main(int argc,char** argv){try{
    {auto expected=planner::execute(dataset,scalar,&scalar_coord,{},0);auto actual=planner::execute(dataset,lanes,&fused_coord,cache,cache_work,true);
     CHECK(actual.fused_methods_used&&expected.rules.size()==set.size()&&actual.rules.size()==set.size());
     for(size_t i=0;i<set.size();++i)same(expected.rules[i],actual.rules[i]);
-    shared=actual.shared;}
+    shared=actual.shared;
+    if(threads){auto parallel=planner::execute(dataset,lanes,&fused_coord,cache,cache_work,true,4);
+     CHECK(parallel.fused_methods_used&&parallel.rules.size()==set.size());
+     for(size_t i=0;i<set.size();++i)same(expected.rules[i],parallel.rules[i]);}}
    for(size_t i=0;i<set.size();++i)CHECK(scalar_memory[i].used==0&&fused_memory[i].used==0);
    CHECK(scalar_coord.used==0&&fused_coord.used==0);++cases;return shared;
   };
@@ -323,7 +330,7 @@ int main(int argc,char** argv){try{
    fused(*set,dataset,std::span(cache_bytes).first(available),1000000);
   // Every logical budget boundary, with the limited lane first and last.
   for(auto& plan:plans){const auto original=plan.max_work;
-   for(uint64_t limit=1;limit<=160;++limit){plan.max_work=limit;fused(mixed,data,{},0);fused(reversed,data,cache_bytes,1000000);}
+   for(uint64_t limit=1;limit<=160;++limit){plan.max_work=limit;fused(mixed,data,{},0,false);fused(reversed,data,cache_bytes,1000000,false);if(limit%8==0)fused(shareable,data,{},0);}
    plan.max_work=original;}
   // One damaged byte at a time across the body of uses.
   uint32_t target=0;while(metadata.methods[target].name!=u"uses")++target;
@@ -335,6 +342,21 @@ int main(int argc,char** argv){try{
    fused(mixed,{broken_sources,slots,true},cache_bytes,1000000);++damaged;
   }
   CHECK(damaged>0);
+  // Sources of different size and content, with one that cannot be decoded. Limits
+  // must count across sources in order no matter which one finishes first.
+  {
+   const auto small=read(std::filesystem::path(argv[1])/"generated/minimal.dex");const auto small_metadata=read_metadata(small);
+   const std::array<std::string_view,6> varied_slots{"a","b","c","d","e","f"};
+   std::array<reference::SourceView,6> varied{{{0,0,&small_metadata,small},{1,1,&metadata,bytes},{2,2,&small_metadata,small},{3,3,&metadata,bytes},{4,4,&metadata,bytes},{5,5,&small_metadata,small}}};
+   const reference::DatasetView clean{varied,varied_slots,true};
+   auto damaged_sources=varied;damaged_sources[3]={3,3,&bad_metadata,bad};const reference::DatasetView damaged_set{damaged_sources,varied_slots,true};
+   for(int repeat=0;repeat<10;++repeat)for(const auto* set:{&shareable,&mixed})for(const auto& dataset:{clean,damaged_set})fused(*set,dataset,cache_bytes,1000000);
+   for(auto& plan:plans){const auto work=plan.max_work;const auto rows=plan.max_results;
+    for(uint64_t limit=1;limit<=480;limit+=13){plan.max_work=limit;fused(shareable,limit%2?clean:damaged_set,{},0);}
+    plan.max_work=work;
+    for(uint32_t limit=1;limit<=8;++limit){plan.max_results=limit;fused(shareable,clean,{},0);fused(shareable,damaged_set,{},0);}
+    plan.max_results=rows;}
+  }
   // Conditions keyed by prototype or owner are decided once per key. Cover both
   // orders, body conditions in between, nesting, single conditions and rules
   // that start with an unkeyed condition.
@@ -363,7 +385,7 @@ int main(int argc,char** argv){try{
   std::vector<const query::Plan*> keyed_reversed(keyed.rbegin(),keyed.rend());
   for(const auto* set:{&keyed,&keyed_reversed})for(const auto& dataset:{data,partial})fused(*set,dataset,{},0);
   for(auto& plan:keyed_plans){const auto original=plan.max_work;
-   for(uint64_t limit=1;limit<=240;++limit){plan.max_work=limit;fused(keyed,data,{},0);}
+   for(uint64_t limit=1;limit<=240;++limit){plan.max_work=limit;fused(keyed,data,{},0,limit%8==0);}
    plan.max_work=original;}
   for(auto& plan:keyed_plans)for(uint32_t limit:{1u,2u}){const auto original=plan.max_results;plan.max_results=limit;fused(keyed_reversed,data,{},0);plan.max_results=original;}
   // Screening tables and the decode buffer are optional storage: failing exactly
@@ -390,14 +412,38 @@ int main(int argc,char** argv){try{
   for(auto keys:{metadata.prototypes.size(),metadata.types.size()})
    CHECK(optional_storage(metadata_only,keys*(metadata_only.size()+2)*sizeof(uint32_t),alignof(uint32_t))>=data.sources.size());
   CHECK(optional_storage(shareable,size_t{128}<<10,alignof(std::byte))==data.sources.size());
+  // Scanning ahead needs more memory than the serial scan. When a shared budget cannot
+  // hold it, rules fall back to the serial scan; none may leak or report altered rows.
+  {
+   Memory scalar;std::vector<std::string> ids;std::vector<planner::Rule> rules;
+   for(size_t i=0;i<shareable.size();++i)ids.push_back("lane"+std::to_string(i));
+   for(size_t i=0;i<shareable.size();++i)rules.push_back({ids[i],shareable[i],&scalar,{}});
+   const auto expected=planner::execute(data,rules,&scalar,{},0);
+   const auto run=[&](size_t limit,size_t workers,size_t& peak){
+    Memory shared;shared.limit=limit;auto lanes=rules;for(auto& lane:lanes){lane.memory=&shared;lane.allocation_replay_safe=true;}
+    bool complete=true;
+    try{const auto actual=planner::execute(data,lanes,&shared,{},0,true,workers);
+     for(size_t i=0;i<lanes.size();++i)if(actual.rules[i].code==planner::OutcomeCode::budget)complete=false;else same(expected.rules[i],actual.rules[i]);
+    }catch(const std::bad_alloc&){complete=false;}
+    CHECK(shared.used==0&&shared.peak<=limit);peak=shared.peak;++cases;return complete;
+   };
+   size_t serial_peak=0,parallel_peak=0,peak=0,recovered=0,refused=0;
+   CHECK(run(SIZE_MAX,1,serial_peak));
+   for(int repeat=0;repeat<8;++repeat){CHECK(run(SIZE_MAX,4,peak));parallel_peak=std::max(parallel_peak,peak);}
+   CHECK(parallel_peak>serial_peak);
+   for(int repeat=0;repeat<4;++repeat)for(size_t part=1;part<=40;++part)(run(parallel_peak*part/40,4,peak)?recovered:refused)++;
+   for(int repeat=0;repeat<8;++repeat)recovered+=run(serial_peak,4,peak);
+   CHECK(recovered&&refused);
+   std::cout<<"fused budget serial_peak="<<serial_peak<<" parallel_peak="<<parallel_peak<<" at_serial_peak="<<run(serial_peak,4,peak)<<" recovered="<<recovered<<" refused="<<refused<<'\n';
+  }
   // A failed allocation may fail a lane or the whole call, but it must not
   // leak or alter a lane that still reports a result.
-  for(const auto* rules:{&mixed,&keyed})for(size_t failing:{size_t(0),size_t(3)})for(size_t n=0;n<80;++n){
+  for(const auto* rules:{&mixed,&keyed})for(size_t failing:{size_t(0),size_t(3)})for(size_t workers:{size_t(1),size_t(4)})for(size_t n=0;n<80;++n){
    std::vector<Memory> scalar_memory(rules->size()),fused_memory(rules->size());Memory scalar_coord,fused_coord;fused_memory[failing].fail_at=n;
    std::vector<std::string> ids;for(size_t i=0;i<rules->size();++i)ids.push_back("lane"+std::to_string(i));
    std::vector<planner::Rule> scalar,lanes;for(size_t i=0;i<rules->size();++i){scalar.push_back({ids[i],(*rules)[i],&scalar_memory[i],{}});lanes.push_back({ids[i],(*rules)[i],&fused_memory[i],{},true});}
    {auto expected=planner::execute(data,scalar,&scalar_coord,{},0);
-    try{auto actual=planner::execute(data,lanes,&fused_coord,{},0,true);
+    try{auto actual=planner::execute(data,lanes,&fused_coord,{},0,true,workers);
      for(size_t i=0;i<rules->size();++i)if(actual.rules[i].code!=planner::OutcomeCode::out_of_memory)same(expected.rules[i],actual.rules[i]);
     }catch(const std::bad_alloc&){}}
    for(size_t i=0;i<rules->size();++i)CHECK(scalar_memory[i].used==0&&fused_memory[i].used==0);

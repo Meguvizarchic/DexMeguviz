@@ -20,16 +20,15 @@
 #include "caller_field_relation.hpp"
 #include "interface_fields.hpp"
 #include "interface_fields_v11.hpp"
+#include "source/ordered_work.hpp"
 #include <bit>
 #include <array>
 #include <algorithm>
+#include <atomic>
 #include <deque>
 #include <memory>
 #include <optional>
 #include <tuple>
-#if defined(DMG_TEST_JOB_COMMIT_BARRIER) || defined(DMG_TEST_TARGET_SYMBOL_BARRIER) || defined(DMG_TEST_REVERSE_JOIN_BARRIER)
-#include <atomic>
-#endif
 
 namespace dexmeguviz::reference {
 #ifdef DMG_TEST_REVERSE_JOIN_BARRIER
@@ -182,12 +181,12 @@ std::u16string_view type_name(const Facts& facts,uint32_t type){return facts.str
 class SharedMethodFacts {
 public:
     static constexpr uint32_t shareable=instructions::strings|instructions::invokes|instructions::fields;
-    SharedMethodFacts(uint32_t demand,std::pmr::memory_resource* memory):demand(demand),memory(memory),buffer(memory){}
+    SharedMethodFacts(uint32_t demand,std::pmr::memory_resource* memory,uint64_t* collects):demand(demand),memory(memory),collects(collects),buffer(memory){}
     void reset()noexcept{value.reset();arena.reset();attempted=false;}
-    const dexmeguviz::facts::MethodFacts* get(const SourceView& source,uint32_t ordinal,uint32_t wanted,uint64_t remaining,FactsCache* cache){
+    const dexmeguviz::facts::MethodFacts* get(const SourceView& source,uint32_t ordinal,uint32_t wanted,uint64_t remaining){
         if(!wanted||(wanted&~demand))return nullptr;
         if(!attempted){
-            attempted=true;if(cache)++cache->profile_stats.physical_collects;
+            attempted=true;if(collects)++*collects;
             try{open();value.emplace(dexmeguviz::facts::collect_method(source.bytes,*source.facts,ordinal,demand,&*arena,nullptr,nullptr,remaining));}
             catch(const instructions::DecodeError&){}
             catch(const BudgetExceeded&){}
@@ -202,7 +201,7 @@ private:
         if(!prepared){prepared=true;try{buffer.resize(buffer_bytes);}catch(const std::bad_alloc&){}}
         if(buffer.empty())arena.emplace(memory);else arena.emplace(buffer.data(),buffer.size(),memory);
     }
-    uint32_t demand;std::pmr::memory_resource* memory;bool attempted=false,prepared=false;
+    uint32_t demand;std::pmr::memory_resource* memory;uint64_t* collects;bool attempted=false,prepared=false;
     // The decoded value lives in the arena, which starts in the buffer.
     std::pmr::vector<std::byte> buffer;
     std::optional<std::pmr::monotonic_buffer_resource> arena;
@@ -316,7 +315,7 @@ private:
         if(body)return;if(retained){body=retained;return;}++work.progress.profile.fact_requests;work.check();
         const auto remaining=plan.max_work-work.progress.profile.work_units;
         const bool opcode_requested=(plan.demand_mask&instructions::opcode_list)!=0;
-        if(fused_body)body=fused_body->get(source,current,plan.demand_mask,remaining,cache);
+        if(fused_body)body=fused_body->get(source,current,plan.demand_mask,remaining);
         if(!body&&cache&&!opcode_requested){body=cache->find(source,current,plan,remaining,memory,cache_graph_scope,inheritance_complete);if(body)replayed=true;}
         try{if(!body){
             auto* decoder_memory=memory;
@@ -687,7 +686,7 @@ private:
             try{
                 const auto value=evaluators[lane]->screen(view,conditions[kind][lane]);if(value.work>UINT32_MAX)continue;
                 out[2+lane]=static_cast<uint32_t>(value.work);if(value.rejected)out[0]|=bit;out[1]|=bit;
-            }catch(const query::Error&){} // The ordinary path reports it.
+            }catch(...){} // The ordinary path reports it for this rule alone.
         }
         return out;
     }
@@ -799,23 +798,9 @@ Result execute(const DatasetView& dataset,const query::Plan& plan,Progress& prog
     if(!(result.result_limit&&sink.accept))work.check();return result;
 }
 
-bool execute_fused_methods(const DatasetView& dataset,std::span<FusedMethodLane> lanes,FactsCache* shared_facts){
-    // This first slice is intentionally limited to the direct v1 enumeration
-    // shape. Other plans are left untouched for the scalar executor.
-    if(lanes.empty()||lanes.size()>MetadataScreen::max_lanes||dataset.reverse_target_join)return false;
-    for(const auto& lane:lanes){
-        if(!lane.plan||!lane.progress||!lane.result||!lane.memory||lane.error||!lane.result->rows.empty()||
-           !lane.result->scope_sources.empty()||!lane.plan->id.starts_with("query:v1:")||
-           lane.plan->relation!=query::Relation::method_defs||lane.plan->relation_root!=query::none||
-           lane.plan->intent!=query::Intent::enumerate||lane.plan->explicit_scope||!lane.plan->order.empty()||
-           lane.plan->has_inherited_predicate||lane.plan->contains_expand||lane.plan->class_annotation_requested||
-           lane.plan->method_type_query)return false;
-    }
-    uint64_t total=0;
-    for(size_t i=0;i<dataset.sources.size();++i){const auto& source=dataset.sources[i];
-        if(!source.facts||source.facts->dex_version==41||source.input_index>=dataset.input_slots.size()||source.source_index!=i)return false;
-        total+=relation_size(*source.facts,query::Relation::method_defs);if(total>UINT32_MAX)return false;
-    }
+namespace {
+// Scans the given sources in order with one set of limits per rule.
+void scan_fused_sources(std::span<const SourceView> sources,uint64_t total,bool scope_complete,std::span<FusedMethodLane> lanes,FactsCache* shared_facts,uint64_t* collects){
     struct WorkDelete {std::pmr::memory_resource* memory=nullptr;void operator()(Work* p)const{if(p){std::destroy_at(p);memory->deallocate(p,sizeof(Work),alignof(Work));}}};
     struct EvalDelete {std::pmr::memory_resource* memory=nullptr;void operator()(Evaluator* p)const{if(p){std::destroy_at(p);memory->deallocate(p,sizeof(Evaluator),alignof(Evaluator));}}};
     using WorkPtr=std::unique_ptr<Work,WorkDelete>;
@@ -833,16 +818,16 @@ bool execute_fused_methods(const DatasetView& dataset,std::span<FusedMethodLane>
             try{states[i].work=WorkPtr(new(storage) Work{*lane.plan,*lane.progress,{}},WorkDelete{lane.memory});}
             catch(...){lane.memory->deallocate(storage,sizeof(Work),alignof(Work));throw;}
             states[i].work->check();
-            for(const auto& source:dataset.sources)lane.result->scope_sources.push_back(source.source_index);
-            lane.progress->total=static_cast<uint32_t>(total);lane.progress->scope_complete=dataset.scope_complete;
+            for(const auto& source:sources)lane.result->scope_sources.push_back(source.source_index);
+            lane.progress->total=static_cast<uint32_t>(total);lane.progress->scope_complete=scope_complete;
             lane.progress->scope_source_count=static_cast<uint32_t>(lane.result->scope_sources.size());
         }catch(...){lane.error=std::current_exception();states[i].stopped=true;}
     }
     std::array<uint64_t,MetadataScreen::max_lanes> room{};uint32_t visited=0;
-    for(const auto& source:dataset.sources){
+    for(const auto& source:sources){
         uint32_t shared_demand=0;
         for(size_t i=0;i<lanes.size();++i)if(!states[i].stopped&&!(lanes[i].plan->demand_mask&~SharedMethodFacts::shareable))shared_demand|=lanes[i].plan->demand_mask;
-        SharedMethodFacts shared_body(shared_demand,lanes[0].memory);
+        SharedMethodFacts shared_body(shared_demand,lanes[0].memory,collects);
         for(size_t i=0;i<lanes.size();++i)if(!states[i].stopped){
             try {auto* storage=lanes[i].memory->allocate(sizeof(Evaluator),alignof(Evaluator));
                 try{states[i].evaluator=EvalPtr(new(storage) Evaluator(source,*lanes[i].plan,*states[i].work,lanes[i].memory,nullptr,false,shared_facts,nullptr,&shared_body),EvalDelete{lanes[i].memory});}
@@ -886,6 +871,81 @@ bool execute_fused_methods(const DatasetView& dataset,std::span<FusedMethodLane>
             lane.progress->visited==lane.progress->total&&!lane.progress->profile.unknown_rows;
         try{states[i].work->check();}catch(...){lane.error=std::current_exception();}
     }
+}
+// Sources do not depend on each other, so each one is scanned with every rule's full
+// limits. A rule that finished everywhere and whose summed work and rows stay within
+// its limits has exactly the serial outcome. Returns those rules; the others are left
+// untouched for the serial scan, which alone decides limits and errors.
+uint32_t scan_fused_parallel(const DatasetView& dataset,uint64_t total,std::span<FusedMethodLane> lanes,uint64_t* collects,size_t workers){
+    struct Part {std::pmr::vector<Candidate> rows;Profile profile;explicit Part(std::pmr::memory_resource* memory):rows(memory){}};
+    const auto count=dataset.sources.size(),width=lanes.size();auto* memory=lanes[0].memory;
+    std::pmr::vector<Part> parts(memory);
+    try{parts.reserve(count*width);for(size_t i=0;i<count*width;++i)parts.emplace_back(lanes[i%width].memory);}
+    catch(const std::bad_alloc&){return 0;}
+    std::array<std::atomic<uint64_t>,MetadataScreen::max_lanes> spent{};std::atomic<uint64_t> decoded{0};std::atomic<uint32_t> failed{0};
+    const auto outcome=run_ordered(count,workers,[&](size_t position){
+        std::array<Progress,MetadataScreen::max_lanes> progress;std::array<size_t,MetadataScreen::max_lanes> rule{};
+        std::pmr::vector<Result> results(memory);std::pmr::vector<FusedMethodLane> active(memory);results.reserve(width);active.reserve(width);
+        for(size_t i=0;i<width;++i){
+            // Stop spending on a rule that already needs the serial scan.
+            if(((failed.load()>>i)&1u)||spent[i].load()>lanes[i].plan->max_work)continue;
+            rule[active.size()]=i;results.emplace_back(lanes[i].memory);active.push_back({lanes[i].plan,&progress[i],&results.back(),lanes[i].memory,{}});
+        }
+        if(active.empty())return;
+        uint64_t local=0;scan_fused_sources(dataset.sources.subspan(position,1),total,dataset.scope_complete,active,nullptr,&local);decoded+=local;
+        for(size_t k=0;k<active.size();++k){const auto i=rule[k];
+            if(active[k].error||results[k].result_limit){failed|=uint32_t{1}<<i;continue;}
+            auto& part=parts[position*width+i];part.profile=progress[i].profile;part.rows=std::move(results[k].rows);spent[i]+=part.profile.work_units;
+        }
+    });
+    if(collects)*collects+=decoded;
+    if(outcome.index!=count)return 0;
+    uint32_t done=0;
+    for(size_t i=0;i<width;++i){auto& lane=lanes[i];
+        if(((failed.load()>>i)&1u)||spent[i].load()>lane.plan->max_work)continue;
+        size_t rows=0;for(size_t s=0;s<count;++s)rows+=parts[s*width+i].rows.size();
+        if(rows>lane.plan->max_results)continue;
+        try{lane.result->rows.reserve(rows);lane.result->scope_sources.reserve(count);}catch(const std::bad_alloc&){continue;}
+        *lane.progress={};auto& sum=lane.progress->profile;
+        for(size_t s=0;s<count;++s){
+            auto& part=parts[s*width+i];const auto& p=part.profile;lane.result->scope_sources.push_back(dataset.sources[s].source_index);
+            for(auto& row:part.rows)lane.result->rows.push_back(std::move(row));
+            sum.work_units+=p.work_units;sum.fact_requests+=p.fact_requests;sum.methods_decoded+=p.methods_decoded;sum.code_units+=p.code_units;
+            sum.string_pool_lookups+=p.string_pool_lookups;sum.invoke_sites+=p.invoke_sites;sum.field_uses+=p.field_uses;sum.declared_fields+=p.declared_fields;
+            sum.matches_seen+=p.matches_seen;sum.sort_comparisons+=p.sort_comparisons;sum.unknown_rows+=p.unknown_rows;
+        }
+        lane.progress->visited=lane.progress->total=static_cast<uint32_t>(total);lane.progress->scope_source_count=static_cast<uint32_t>(count);
+        lane.progress->scope_complete=dataset.scope_complete;lane.progress->order_verified=dataset.scope_complete&&!sum.unknown_rows;
+        done|=uint32_t{1}<<i;
+    }
+    return done;
+}
+}
+bool execute_fused_methods(const DatasetView& dataset,std::span<FusedMethodLane> lanes,FactsCache* shared_facts,size_t workers){
+    // This first slice is intentionally limited to the direct v1 enumeration
+    // shape. Other plans are left untouched for the scalar executor.
+    if(lanes.empty()||lanes.size()>MetadataScreen::max_lanes||dataset.reverse_target_join)return false;
+    for(const auto& lane:lanes){
+        if(!lane.plan||!lane.progress||!lane.result||!lane.memory||lane.error||!lane.result->rows.empty()||
+           !lane.result->scope_sources.empty()||!lane.plan->id.starts_with("query:v1:")||
+           lane.plan->relation!=query::Relation::method_defs||lane.plan->relation_root!=query::none||
+           lane.plan->intent!=query::Intent::enumerate||lane.plan->explicit_scope||!lane.plan->order.empty()||
+           lane.plan->has_inherited_predicate||lane.plan->contains_expand||lane.plan->class_annotation_requested||
+           lane.plan->method_type_query)return false;
+    }
+    uint64_t total=0;
+    for(size_t i=0;i<dataset.sources.size();++i){const auto& source=dataset.sources[i];
+        if(!source.facts||source.facts->dex_version==41||source.input_index>=dataset.input_slots.size()||source.source_index!=i)return false;
+        total+=relation_size(*source.facts,query::Relation::method_defs);if(total>UINT32_MAX)return false;
+    }
+    auto* collects=shared_facts?&shared_facts->profile_stats.physical_collects:nullptr;uint32_t done=0;
+    // Rules the shared decode cannot serve use the cache, which is not thread safe.
+    if(workers>1&&dataset.sources.size()>1&&std::none_of(lanes.begin(),lanes.end(),[](const auto& lane){return (lane.plan->demand_mask&~SharedMethodFacts::shareable)!=0;}))
+        done=scan_fused_parallel(dataset,total,lanes,collects,workers);
+    std::array<FusedMethodLane,MetadataScreen::max_lanes> rest;std::array<size_t,MetadataScreen::max_lanes> rule{};size_t count=0;
+    for(size_t i=0;i<lanes.size();++i)if(!((done>>i)&1u)){rule[count]=i;rest[count++]=lanes[i];}
+    if(count)scan_fused_sources(dataset.sources,total,dataset.scope_complete,std::span(rest).first(count),shared_facts,collects);
+    for(size_t k=0;k<count;++k)lanes[rule[k]].error=std::move(rest[k].error);
     return true;
 }
 }

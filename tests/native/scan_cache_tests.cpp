@@ -649,6 +649,50 @@ void oversized_count_is_rejected_before_allocating(const fs::path& apk, const fs
     std::cout << "oversized-count: rejected before allocating\n";
 }
 
+// A resealed record can declare a payload offset past its end and a length that wraps
+// their sum back to the file size. It must be rejected before either section is read.
+void wrapped_section_table_is_a_miss(const fs::path& apk, const fs::path& root) {
+    const auto directory = fresh_directory(root, "wrapped-table");
+    auto rules = standard_rules();
+    Baseline baseline;
+    const auto expected = baseline(one(apk));
+    Scanner scanner(directory, rules.views.data(), static_cast<uint32_t>(rules.views.size()));
+    same_outcome(scanner.scan(one(apk), source_limits(), scan_limits()), expected, "wrapped table baseline");
+    fs::path record;
+    for (const auto& entry : fs::directory_iterator(directory))
+        if (entry.path().extension() == ".dmscan") record = entry.path();
+    check(!record.empty(), "record exists");
+    constexpr size_t size_field = 32, rules_length_field = 80, payload_offset_field = 96;
+    constexpr size_t payload_length_field = 104, table_end = 112, trailer = 64;
+    std::vector<uint8_t> bytes(table_end);
+    {
+        std::ifstream file(record, std::ios::binary);
+        file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        check(bool(file), "record has a header and a section table");
+    }
+    const auto put = [&](size_t at, uint64_t value) {
+        for (size_t i = 0; i != 8; ++i) bytes[at + i] = static_cast<uint8_t>(value >> (8 * i));
+    };
+    uint64_t rules_length = 0;
+    for (size_t i = 0; i != 8; ++i) rules_length |= uint64_t(bytes[rules_length_field + i]) << (8 * i);
+    check(rules_length > trailer, "the declared rules section reaches past the shortened record");
+    put(size_field, table_end + trailer);
+    put(payload_offset_field, table_end + rules_length);
+    put(payload_length_field, uint64_t{0} - rules_length);
+    const auto digest = dexmeguviz::sha256(std::span<const uint8_t>(bytes));
+    check(digest.size() == trailer, "trailer holds the digest");
+    bytes.insert(bytes.end(), digest.begin(), digest.end());
+    {
+        std::ofstream file(record, std::ios::binary | std::ios::trunc);
+        file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        check(bool(file), "write the forged record");
+    }
+    same_outcome(scanner.scan(one(apk), source_limits(), scan_limits()), expected, "after wrapped table");
+    check(scanner.statistics().rejected == 1, "a wrapped section table must be rejected");
+    check(scanner.statistics().rebuilds == 2, "a wrapped section table must force a rebuild");
+    std::cout << "wrapped-table: rejected before reading\n";
+}
+
 // A record shorter than the fixed header cannot even reach the checksum path.
 // It must still be treated as a miss AND removed, otherwise publish() sees the
 // name as taken ("already present") and the key degrades to a full scan forever.
@@ -821,6 +865,7 @@ int main(int argc, char** argv) {
         damaged_record_is_a_miss(reverse_deflate, work);
         truncated_record_is_a_miss(reverse_deflate, work);
         oversized_count_is_rejected_before_allocating(reverse_deflate, work);
+        wrapped_section_table_is_a_miss(reverse_deflate, work);
         runt_record_is_discarded(reverse_deflate, work);
         read_only_never_publishes(reverse_deflate, work);
         read_only_never_deletes(reverse_deflate, work);
