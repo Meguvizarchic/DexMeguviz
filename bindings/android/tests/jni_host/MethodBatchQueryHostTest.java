@@ -48,6 +48,16 @@ public final class MethodBatchQueryHostTest {
    invalid(()->MethodBatchQuery.execute(set,new byte[0][],0,0));invalid(()->MethodBatchQuery.execute(set,new byte[33][],0,0));invalid(()->MethodBatchQuery.execute(set,new byte[][]{body},-1,0));
    invalid(()->MethodBatchQuery.execute(set,new byte[][]{body},16777217L,0));invalid(()->MethodBatchQuery.execute(set,new byte[][]{body},0,100000001L));
    byte[] padded=Arrays.copyOf(body,65536);Arrays.fill(padded,body.length,padded.length,(byte)' ');byte[][] many=new byte[17][];Arrays.fill(many,padded);failure(4,16,()->MethodBatchQuery.execute(set,many,0,0));
+   byte[][] mixed={ordered,empty,body,limit,scope,oldClass};int[][] planned=MethodBatchQuery.planBatches(mixed);
+   check(Arrays.deepEquals(planned,new int[][]{{2,1,3},{0,4,5}}),"planned batches "+Arrays.deepToString(planned));
+   check(MethodBatchQuery.planBatches(new byte[0][]).length==0,"no batches");
+   byte[][] most=new byte[257][];Arrays.fill(most,body);invalid(()->MethodBatchQuery.planBatches(most));int[][] full=MethodBatchQuery.planBatches(Arrays.copyOf(most,256));check(full.length==8,"256 rules");for(int i=0;i<256;i++)check(full[i/32].length==32&&full[i/32][i%32]==i,"full batches");
+   byte[][] both=new byte[40][];Arrays.fill(both,body);Arrays.fill(both,0,7,ordered);int[][] parts=MethodBatchQuery.planBatches(both);check(parts.length==3&&parts[0].length==32&&parts[1].length==1&&parts[2].length==7&&parts[0][0]==7&&parts[1][0]==39&&parts[2][0]==0,"kinds do not share a batch");
+   failure(1,1,()->MethodBatchQuery.planBatches(new byte[][]{body,bytes("{broken")}));failure(1,2,()->MethodBatchQuery.planBatches(new byte[][]{body,body,null}));
+   failure(4,1,()->MethodBatchQuery.planBatches(new byte[][]{body,Arrays.copyOf(padded,65537)}));
+   try{MethodBatchQuery.planBatches(null);throw new AssertionError("null rules");}catch(NullPointerException expected){}
+   byte[][] moved={mixed[planned[0][0]],mixed[planned[0][1]],mixed[planned[0][2]]};var placed=MethodBatchQuery.execute(set,moved,0,0);
+   for(int i=0;i<moved.length;i++)equal(set.queryMethods(mixed[planned[0][i]]),placed.get(i));
   }finally{set.close();}
   check(saved.get(0).candidate(0).name!=null&&saved.size()==3,"copied lifetime");
   try(var one=NativeEngine.openRawDex(dex,"one")){var batch=MethodBatchQuery.execute(one,new byte[][]{body},0,0);equal(one.queryMethods(body),batch.get(0));}

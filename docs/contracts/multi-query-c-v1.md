@@ -30,6 +30,12 @@ Snapshot 已关闭或 Engine admission 已关闭时拒绝启动；通过 admissi
 
 Android 的 `MethodStream.queryMethodsBatch` 可对预编译的方法计划显式建议此标志，结果和限制见 `jni-method-stream-v1-draft.md`；`MethodBatchQuery.execute` 也传入此标志，`ScopedMethodBatchQuery.execute` 因含显式 scope 不传。规则超过 32 条或含 DEX 041 来源时同样整体回退，不另行报告。内存分配交错会改变 Engine 紧预算下的失败时机和峰值；执行不支持取消。`dmg_multi_batch_v1` 仍原子返回且保留默认的首个规则错误选择。此原型暂不保证所有失败路径或并发环境等价。
 
+## 建议分批顺序
+
+`dmg_multi_batch_order_v1` 为 0–256 个 Query 给出一个排列，供调用方切成连续批次；`out_order[i]` 是应放在第 i 位的输入下标，前 `*out_fusable` 个能进入单遍，其余不能，或声明了 v1 条件之外的能力而会被绑定层拒绝；调用方应在此处另起一批，因为一条不能进入的规则会使整批回退。顺序只取决于编译后的规则，不读取 Snapshot，也不检查各 Query 是否属于同一 Engine：没有名称或所属类条件、需要方法体的规则在前，其次是有这类条件的、只看元数据的，不能进入单遍的在最后；同级保持输入顺序。`any` 与 `not` 之下的条件不算能缩小范围。空指针、无效 Query 或超过 256 返回 `DMG_INVALID_ARGUMENT`，且不写入任何输出。`out_fusable` 必须提供。
+
+它是性能建议，具体排列可能随版本改变，不应持久化或据此判断规则语义。规则分到哪一批不改变其候选、状态与逻辑计数；整批共用的缓存额度、内存预算、首个失败项以及绑定层对整批输出的上限仍按新的批次计算。
+
 验证：合成方法 DEX 和真实 B 站 9.14 classes14 各 32 组差分，包含每规则预算失败、结果上限、两来源、scope complete/incomplete、缓存开启/关闭；比较各规则状态、候选、证据和逻辑进度。现有 C 多规则消费者启用标志，通过范围回退、ResultLimit、原子失败与生命周期检查，未知 flags 被拒绝。有限样本，不代表完整 verifier、Android、ART 或生产。
 
 Windows Release、classes14、6 条 BIL 方法条件、每模式执行20次的单次 ABBA 在并行负载下旧 491/619ms、新 404/439ms；未证明稳定收益，未计 native open/ZIP/绑定，不与 DexKit 对比。此前测试的 432/334ms 对 361/358ms 和轻负载 259/266ms 对 235/239ms 产生于最终代码之前，不能当作最终代码的性能。

@@ -129,6 +129,7 @@ def verify_classfiles(entries):
   b'nativeOpenMethodStreamDex':(b'(J[BLjava/lang/String;)J',0x010a),
   b'nativeMethodStreamQuery':(b'(JJI)Lio/github/jichuo1/dexmeguviz/NativeEngine$QueryResult;',0x010a),
   b'nativeMethodStreamQueryBatch':(b'(JJ[IJJ)Lio/github/jichuo1/dexmeguviz/MethodBatchQuery$Result;',0x010a),
+  b'nativeMethodStreamPlanBatches':(b'(J)[[I',0x010a),
   b'nativeCloseMethodStream':(b'(J)V',0x010a),
   b'nativeSnapshotInfo':(b'(J)Lio/github/jichuo1/dexmeguviz/NativeEngine$SnapshotInfo;',0x010a),
   b'nativeClose':(b'(J)V',0x010a),
@@ -298,6 +299,8 @@ def verify_classfiles(entries):
  batch=parsed['MethodBatchQuery'];batch_prefix=b'io/github/jichuo1/dexmeguviz/';batch_result=b'L'+batch_prefix+b'MethodBatchQuery$Result;'
  require_method(batch,b'<init>',b'()V',2)
  require_method(batch,b'nativeExecute',b'(Ljava/lang/Object;Z[[BJJ)'+batch_result,0x010a)
+ require_method(batch,b'nativePlanBatches',b'([[B)[[I',0x010a)
+ require_method(batch,b'planBatches',b'([[B)[[I',9)
  batch_overloads={(b'(L'+batch_prefix+b'NativeEngine$'+kind+b';[[BJJ)'+batch_result,9) for kind in (b'Snapshot',b'SourceSetSnapshot')}
  methods=[m for m in batch['methods'] if m['name']==b'execute']
  if len(methods)!=2 or {(m['descriptor'],m['access']) for m in methods}!=batch_overloads or any(sum(a[0]==b'Code' for a in m['attributes'])!=1 for m in methods):raise ClassError('unexpected MethodBatchQuery execute overloads')

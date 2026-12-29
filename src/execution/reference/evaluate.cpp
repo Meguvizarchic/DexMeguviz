@@ -1080,17 +1080,36 @@ uint32_t scan_fused_parallel(const DatasetView& dataset,uint64_t total,std::span
     return done;
 }
 }
+namespace {
+// The direct v1 enumeration shape. Other plans are left for the scalar executor.
+bool fusable(const query::Plan& plan){
+    return plan.id.starts_with("query:v1:")&&plan.relation==query::Relation::method_defs&&plan.relation_root==query::none&&
+        plan.intent==query::Intent::enumerate&&!plan.explicit_scope&&plan.order.empty()&&!plan.has_inherited_predicate&&
+        !plan.contains_expand&&!plan.class_annotation_requested&&!plan.method_type_query;
+}
+}
+uint32_t fused_batch_rank(const query::Plan& plan){
+    // The bindings refuse a batch with capabilities beyond the v1 conditions, or with
+    // source_scope (8), so keep those rules apart too.
+    if(!fusable(plan)||(plan.required_capabilities&~247u))return unfused_batch_rank;
+    if(!plan.demand_mask)return 200;
+    bool member=false,counted=false;uint32_t types=0;
+    // Only conditions that every match must meet narrow the methods.
+    const auto visit=[&](auto&& self,uint32_t index)->void{
+        const auto& n=plan.nodes[index];
+        if(n.kind==Kind::all){for(auto child:n.children)self(self,child);}
+        else if(n.kind==Kind::name||n.kind==Kind::owner)member=true;
+        else if(n.kind==Kind::return_type||n.kind==Kind::parameter_type)++types;
+        else if(n.kind==Kind::parameter_count)counted=true;
+    };
+    visit(visit,plan.root);
+    return (member?100u:0u)+2*std::min(types,uint32_t{40})+(counted?1u:0u);
+}
 bool execute_fused_methods(const DatasetView& dataset,std::span<FusedMethodLane> lanes,FactsCache* shared_facts,size_t workers){
-    // This first slice is intentionally limited to the direct v1 enumeration
-    // shape. Other plans are left untouched for the scalar executor.
     if(lanes.empty()||lanes.size()>MetadataScreen::max_lanes||dataset.reverse_target_join)return false;
     for(const auto& lane:lanes){
         if(!lane.plan||!lane.progress||!lane.result||!lane.memory||lane.error||!lane.result->rows.empty()||
-           !lane.result->scope_sources.empty()||!lane.plan->id.starts_with("query:v1:")||
-           lane.plan->relation!=query::Relation::method_defs||lane.plan->relation_root!=query::none||
-           lane.plan->intent!=query::Intent::enumerate||lane.plan->explicit_scope||!lane.plan->order.empty()||
-           lane.plan->has_inherited_predicate||lane.plan->contains_expand||lane.plan->class_annotation_requested||
-           lane.plan->method_type_query)return false;
+           !lane.result->scope_sources.empty()||!fusable(*lane.plan))return false;
     }
     uint64_t total=0;
     for(size_t i=0;i<dataset.sources.size();++i){const auto& source=dataset.sources[i];

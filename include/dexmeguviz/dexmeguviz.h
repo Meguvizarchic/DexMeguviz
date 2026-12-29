@@ -410,6 +410,14 @@ typedef struct {uint32_t struct_size,abi_version;uint64_t cache_bytes,max_cache_
 typedef struct {uint64_t physical_collects,cache_hits,cache_builds,trace_overflows,cache_rejections,replay_failures,cache_work_charged;uint32_t arena_budget_unavailable,reserved;} dmg_multi_profile_v1;
 dmg_status dmg_multi_execute_v1(dmg_snapshot* snapshot,dmg_query* const* queries,uint32_t count,const dmg_multi_options_v1* options,
     dmg_multi_batch_v1** out,uint32_t* failure_index,dmg_error* error);
+/* Suggests an order for splitting many rules into consecutive fused batches, so that
+ * rules decoding most method bodies share one batch. out_order receives a permutation of
+ * 0..count-1, count at most 256; its first *out_fusable rules can fuse; the others
+ * cannot, or declare capabilities that the bindings refuse in a batch. Start a new batch
+ * there, as one such rule ends the fusion of its whole batch. The
+ * candidates, status and logical counters of a rule do not depend on its batch; the shared
+ * budgets and the atomic failure of a batch still do. Failures write nothing. */
+dmg_status dmg_multi_batch_order_v1(dmg_query* const* queries,uint32_t count,uint32_t* out_order,uint32_t* out_fusable);
 void dmg_multi_batch_retain_v1(dmg_multi_batch_v1* batch);
 void dmg_multi_batch_release_v1(dmg_multi_batch_v1* batch);
 dmg_status dmg_multi_batch_count_v1(const dmg_multi_batch_v1* batch,uint32_t* out);

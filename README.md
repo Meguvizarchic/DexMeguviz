@@ -43,11 +43,11 @@ cmake --build build-local --config Release --target dexmeguviz
 完整说明、Java 示例和真机数据见[高效使用指南](docs/performance-guide.md)，源码 1.2.3 的变化见[版本说明](docs/release-notes-1.2.3.md)。
 
 - **选对入口**：只要候选方法用 `NativeApkFastQuery`；几十条规则查整个 APK，用 `AndroidApkSources` 打开一次再配 `MethodBatchQuery`；逐 DEX 处理或内存紧张用 `ParallelDexQuery`。
-- **规则一起查**：`MethodBatchQuery` 每批最多 32 条，普通方法规则会自动共享解码；从 1.2.3 起按 DEX 多线程执行。
+- **规则一起查**：`MethodBatchQuery` 每批最多 32 条，普通方法规则会自动共享解码；从 1.2.3 起按 DEX 多线程执行，超过 32 条时用 `MethodBatchQuery.planBatches` 分批。
 - **快照只打开一次**：所有批次和后续检查共用，不要每条规则重新打开 APK。
 - **线程数可设**：1.2.3 起默认自动用最多 4 个线程，`ApkFdLimits` 的 `maxThreads` 设为 1 即不并行；实测只省约 4–5% 内存，却慢约 2.7 倍，想省内存请用 `ParallelDexQuery`。
 - **`ParallelDexQuery` 一次给全规则**：1.2.3 起最多 128 条，1.2.0 为 64 条；每多分一轮就要重新解压、解析全部 DEX。
-- **特殊规则单独成批**：带排序、注解、显式范围等条件的规则会让整批失去融合。
+- **特殊规则单独成批**：带排序、注解、显式范围等条件的规则会让整批失去融合；1.2.3 的 `planBatches` 和 `ParallelDexQuery` 会自动把它们分开。
 - **在前台的非主线程运行，并按 APK 身份缓存业务结果**：后台进程可能只能使用部分核心。
 
 ## 文档与接入工具

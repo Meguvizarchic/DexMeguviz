@@ -20,7 +20,7 @@
 
 1. **规则放在一起查，不要逐条查。** 同一批普通方法规则会自动融合：全部方法只过一遍，解码共享，并按 DEX 使用最多 4 个线程。逐条查询时每条规则都要重新走一遍。
 2. **快照只打开一次，用完再关。** 打开要解压并解析全部 DEX，是固定开销；所有批次、关系查询和方法检查共用同一个快照。
-3. **每批最多 32 条，尽量装满。** 超过 32 条不能进入一次批量调用；`ParallelDexQuery` 会在内部自动按 32 条分批。
+3. **每批最多 32 条；超过 32 条时让库来分批。** `MethodBatchQuery.planBatches` 把需要解码大量方法体的规则放进同一批，让它们共享解码；`ParallelDexQuery` 会在内部自动这样分批，结果仍按你给的顺序返回。
 4. **`ParallelDexQuery` 一次把规则给全，最多 128 条。** 每多分一轮，全部 DEX 就要重新解压、复制、解析一遍。
 5. **在前台、非主线程运行。** 调用是同步的。Android 可能把后台进程限制在部分核心上，耗时会明显变长；不要自行绑核，也不要给查询线程设低优先级。
 6. **结果按 APK 身份缓存。** 同一 APK、同一规则集的结果不会变，宿主应持久化业务结果，仅在应用升级或 DEX 变化时重算。快读器可直接用 `CachedApkFastQuery`。
@@ -33,7 +33,7 @@
 - 没有 `order_by`、显式 `scope`、继承、展开、注解或方法类型条件；
 - 批内不超过 32 条，来源不含 DEX 041。
 
-要再用上按 DEX 的多线程，整批规则的方法体条件只能是字符串、调用和字段。所以**把带排序、注解、数值常量等条件的规则单独放一批**，不要混进普通规则里。
+要再用上按 DEX 的多线程，整批规则的方法体条件只能是字符串、调用和字段。所以**把带排序、注解、数值常量等条件的规则单独放一批**，不要混进普通规则里。`planBatches` 会自动把能融合和不能融合的规则分开。
 
 ## 3. 推荐写法：一次快照加批量查询
 
@@ -48,20 +48,24 @@ static List<NativeEngine.QueryResult> queryAll(ApplicationInfo info, List<byte[]
         512 * MIB, 512 * MIB, 512 * MIB,                // 单来源、单 APK、全部 APK
         64 * MIB, 512 * MIB,                            // 单个 DEX、全部 DEX
         100_000, 16 * MIB, 8 * MIB);                    // ZIP 条目数、中央目录、名称
-    List<NativeEngine.QueryResult> all = new ArrayList<>(rules.size());
+    byte[][] given = rules.toArray(new byte[0][]);
+    int[][] batches = MethodBatchQuery.planBatches(given);   // 只取决于规则，可缓存；最多 256 条
+    NativeEngine.QueryResult[] all = new NativeEngine.QueryResult[given.length];
     // 预期摘要传 null 时，整包摘要与解压共用线程，打开更快；需要核对 APK 摘要时才传。
     try (AndroidApkSources.Opened opened = AndroidApkSources.open(info, false, splitAllowNoDex, null, limits)) {
-        for (int first = 0; first < rules.size(); first += 32) {
-            byte[][] batch = rules.subList(first, Math.min(rules.size(), first + 32)).toArray(new byte[0][]);
+        for (int[] indices : batches) {
+            byte[][] batch = new byte[indices.length][];
+            for (int i = 0; i < batch.length; i++) batch[i] = given[indices[i]];
             MethodBatchQuery.Result result = MethodBatchQuery.execute(opened.snapshot, batch, 4 * MIB, 100_000_000L);
-            for (int i = 0; i < result.size(); i++) all.add(result.get(i));
+            for (int i = 0; i < batch.length; i++) all[indices[i]] = result.get(i);   // 放回原来的位置
         }
     }
-    return all;
+    return Arrays.asList(all);
 }
 ```
 
-- 批次是原子的：任何一条规则执行失败，整批抛出 `MethodBatchQuery.Failure`，不返回半批结果。`failureIndex` 指出是哪条规则（-1 表示无法归因）。可以把这条规则拿出来单独查，其余规则仍作为一批重试，不要整体退回逐条查询。
+- 批次是原子的：任何一条规则执行失败，整批抛出 `MethodBatchQuery.Failure`，不返回半批结果。`failureIndex` 指出是批内第几条（-1 表示无法归因），原规则是 `indices[failureIndex]`。可以把这条规则拿出来单独查，其余规则仍作为一批重试，不要整体退回逐条查询。
+- 一批的规则 JSON 合计最多 1 MiB，候选合计最多 4096 行，重新分批会改变哪些规则同批。规则很大或 `max_results` 较大的规则较多时，合计可能超限而失败，这时改回原顺序或减少每批条数。
 - 达到 `max_results` 不算失败，会正常返回，所以每个结果都要看 `executionStatus`、`coverage` 和 `decision`。
 - 判断“唯一”时把 `max_results` 设为 2 或稍大即可，不必取回全部候选。
 
@@ -145,17 +149,19 @@ static TrustedApkDexSource.SourceSetResult<List<NativeEngine.QueryResult>> query
 
 | APK | 版本 | 打开整包快照 | 查 90 条规则（3 批） | 打开加查询 | `ParallelDexQuery` |
 | --- | --- | --- | --- | --- | --- |
-| 哔哩哔哩 9.19.0（36 个 DEX） | 1.2.0 | 4009.9 ms | 18655.4 ms | 22664.9 ms | 11170.6 ms |
-| | 1.2.3 | 538.7 ms | 645.2 ms | 1183.9 ms | 1451.2 ms |
-| | 倍数 | 7.4 | 28.9 | 19.1 | 7.7 |
-| 哔哩哔哩 9.18.0（35 个 DEX） | 1.2.0 | 4128.2 ms | 18282.7 ms | 22403.0 ms | 11785.7 ms |
-| | 1.2.3 | 565.9 ms | 650.6 ms | 1219.5 ms | 1524.4 ms |
-| | 倍数 | 7.3 | 28.1 | 18.4 | 7.7 |
-| 哔哩哔哩 8.90.2（38 个 DEX） | 1.2.0 | 3601.7 ms | 18730.2 ms | 22345.5 ms | 12316.0 ms |
-| | 1.2.3 | 526.8 ms | 613.0 ms | 1144.8 ms | 1414.8 ms |
-| | 倍数 | 6.8 | 30.6 | 19.5 | 8.7 |
+| 哔哩哔哩 9.19.0（36 个 DEX） | 1.2.0 | 4021.1 ms | 18616.1 ms | 22635.4 ms | 11077.9 ms |
+| | 1.2.3 | 529.5 ms | 569.6 ms | 1093.5 ms | 1354.1 ms |
+| | 倍数 | 7.6 | 32.7 | 20.7 | 8.2 |
+| 哔哩哔哩 9.18.0（35 个 DEX） | 1.2.0 | 4084.1 ms | 18195.5 ms | 22291.4 ms | 11594.4 ms |
+| | 1.2.3 | 558.7 ms | 578.0 ms | 1134.0 ms | 1416.3 ms |
+| | 倍数 | 7.3 | 31.5 | 19.7 | 8.2 |
+| 哔哩哔哩 8.90.2（38 个 DEX） | 1.2.0 | 3578.9 ms | 18555.4 ms | 22141.8 ms | 11802.6 ms |
+| | 1.2.3 | 523.0 ms | 576.5 ms | 1104.3 ms | 1372.3 ms |
+| | 倍数 | 6.8 | 32.2 | 20.1 | 8.6 |
 
 - `ParallelDexQuery` 一列含解压、打开和查询；1.2.0 每轮 64 条（其上限），1.2.3 一次给全 90 条，都用 4 个 worker。
+- 整包查询中，1.2.0 按原顺序每 32 条一批，1.2.3 用 `planBatches` 分批，取分批结果的耗时计入查询。
+- 8.90.2 的最后一轮 1.2.0 因手机断开，约 20 分钟后重连补测，结果与其他轮次一致。
 - 两版的候选结果逐行一致。各列分别取中位数，所以“打开加查询”不一定等于前两列之和。
 
 ### 同一版本内的写法对比
@@ -179,4 +185,4 @@ static TrustedApkDexSource.SourceSetResult<List<NativeEngine.QueryResult>> query
 
 ## 8. C ABI
 
-同样的做法对应：`dmg_snapshot_open_apk_fds_v1` 打开一次，`dmg_multi_execute_v1` 每批最多 32 条并传 `DMG_MULTI_FUSE_METHOD_ENUM_V1`。不传这个标志就不会融合。细节见 [multi-query-c-v1.md](contracts/multi-query-c-v1.md) 与 [apk-fd-source-set-v1-draft.md](contracts/apk-fd-source-set-v1-draft.md)。
+同样的做法对应：`dmg_snapshot_open_apk_fds_v1` 打开一次，`dmg_multi_execute_v1` 每批最多 32 条并传 `DMG_MULTI_FUSE_METHOD_ENUM_V1`。不传这个标志就不会融合。规则超过 32 条时，先用 `dmg_multi_batch_order_v1` 取建议顺序再分批，并在 `out_fusable` 处另起一批。细节见 [multi-query-c-v1.md](contracts/multi-query-c-v1.md) 与 [apk-fd-source-set-v1-draft.md](contracts/apk-fd-source-set-v1-draft.md)。

@@ -10,6 +10,7 @@ import io.github.jichuo1.dexmeguviz.*;import java.io.File;import java.nio.charse
 public final class ParallelDexQueryHostTest {
  static byte[] q(String s){return s.getBytes(StandardCharsets.UTF_8);}
  static String text(ParallelDexQuery.RuleResult value){
+  if(value.kind==ParallelDexQuery.Kind.REFLECTION_METHOD_USES)return "reflection|"+value.reflection().snapshotId+'|'+value.reflection().executionStatus;
   var r=value.method();var out=new StringBuilder().append(r.queryId).append('|').append(r.snapshotId).append('|').append(r.executionStatus).append('|').append(r.coverage).append('|').append(r.decision).append('|').append(r.reason).append('|').append(r.visitedMethods).append('|').append(r.unknownRows);
   for(int i=0;i<r.candidateCount();++i){var c=r.candidate(i);out.append('|').append(c.methodIndex).append(',').append(c.codeOffset).append(',').append(c.owner).append(c.name).append(c.prototype);}return out.toString();
  }
@@ -46,7 +47,21 @@ public final class ParallelDexQueryHostTest {
   try {ParallelDexQuery.map(apk,"fixture",TrustedApkDexSource.Policy.TRUSTED_IMMUTABLE_APK,limits,Arrays.asList(rule),32L<<20,false,0,0,(entry,snapshot,values)->{throw new IllegalStateException("mapper sentinel");});throw new AssertionError("failure was lost");}
   catch(IllegalStateException expected){if(!expected.getMessage().equals("mapper sentinel"))throw expected;}
   // One scan of 128 rules returns what two scans of 64 return, and opens each DEX once.
-  var many=new ArrayList<ParallelDexQuery.Rule>();for(int i=0;i<129;++i)many.add(i%3==0?rule:ParallelDexQuery.Rule.method(q("{\"schema_version\":1,\"relation\":\"method_defs\",\"where\":{\"name\":\""+(i%3==1?"first":"absent"+i)+"\"}}")));
+  var many=new ArrayList<ParallelDexQuery.Rule>();for(int i=0;i<129;++i)many.add(i%4==1?ParallelDexQuery.Rule.method(q("{\"schema_version\":1,\"relation\":\"method_defs\",\"where\":{\"using_strings\":{\"all\":[\"absent"+i+"\"]}}}")):i%3==0?rule:ParallelDexQuery.Rule.method(q("{\"schema_version\":1,\"relation\":\"method_defs\",\"where\":{\"name\":\""+(i%3==1?"first":"absent"+i)+"\"}}")));
+  // The string rules move into the first batch; every result must still belong to its own rule.
+  if(!scan(apk,limits,many.subList(0,128),true,new AtomicInteger()).equals(scan(apk,limits,many.subList(0,128),false,new AtomicInteger())))throw new AssertionError("batch order changed results");
+  // The batch bridge refuses this capability, so its batch runs rule by rule and must use the same places.
+  var refused=new ArrayList<>(many.subList(0,128));refused.set(6,second);refused.set(5,ParallelDexQuery.Rule.method(q("{\"schema_version\":1,\"relation\":\"method_defs\",\"required_capabilities\":[\"entity_roots\"],\"where\":{\"using_strings\":{\"all\":[\"absent5\"]}}}")));
+  if(!scan(apk,limits,refused,true,new AtomicInteger()).equals(scan(apk,limits,refused,false,new AtomicInteger())))throw new AssertionError("per-rule fallback changed results");
+  // A rule that fails in that fallback must still fail as it does in the caller's batches.
+  var failing=new ArrayList<ParallelDexQuery.Rule>();failing.add(ParallelDexQuery.Rule.method(q("{\"schema_version\":1,\"relation\":\"method_defs\",\"intent\":\"unique\",\"max_work\":1}")));
+  for(int i=1;i<33;++i)failing.add(ParallelDexQuery.Rule.method(q("{\"schema_version\":1,\"relation\":\"method_defs\",\"where\":{\"using_strings\":{\"all\":[\"absent"+i+"\"]}}}")));failing.add(refused.get(5));
+  try{scan(apk,limits,failing,true,new AtomicInteger());throw new AssertionError("work limit ignored");}
+  catch(MethodBatchQuery.Failure expected){if(expected.status!=4||expected.failureIndex!=0)throw new AssertionError("failure "+expected.status+"/"+expected.failureIndex);}
+  // Reflection rules in between, exactly 33 rules, and more than one batch of rules that cannot fuse.
+  var between=new ArrayList<ParallelDexQuery.Rule>();for(int i=0;i<40;++i){between.add(many.get(i));if(i%5==0)between.add(ParallelDexQuery.Rule.reflectionMethodUses(reflection));}
+  for(List<ParallelDexQuery.Rule> some:Arrays.<List<ParallelDexQuery.Rule>>asList(between,many.subList(0,33),Collections.nCopies(40,second)))
+   if(!scan(apk,limits,some,true,new AtomicInteger()).equals(scan(apk,limits,some,false,new AtomicInteger())))throw new AssertionError("planned batches changed results");
   for(boolean fuse:new boolean[]{true,false}){
    var once=new AtomicInteger();var twice=new AtomicInteger();var whole=scan(apk,limits,many.subList(0,128),fuse,once);
    var head=scan(apk,limits,many.subList(0,64),fuse,twice);var tail=scan(apk,limits,many.subList(64,128),fuse,twice);
@@ -54,6 +69,6 @@ public final class ParallelDexQueryHostTest {
    for(int i=0;i<whole.size();++i){var joined=new ArrayList<>(head.get(i));joined.addAll(tail.get(i));if(!joined.equals(whole.get(i)))throw new AssertionError("128 rules differ from two scans");}
   }
   try{scan(apk,limits,many,true,new AtomicInteger());throw new AssertionError("129 rules accepted");}catch(IllegalArgumentException expected){}
-  System.out.println("PASS 128 rules in one scan, rule copy, duplicate-byte occurrences, resource/split, UTF16 slot, reflection-only, worker capacity and atomic failure");
+  System.out.println("PASS batch order, per-rule fallback, 128 rules in one scan, rule copy, duplicate-byte occurrences, resource/split, UTF16 slot, reflection-only, worker capacity and atomic failure");
  }
 }

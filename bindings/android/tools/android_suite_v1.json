@@ -14,6 +14,7 @@
     {"source": "bindings/android/tests/jni_host/MethodStreamTest.java", "class": "MethodStreamTest", "fixtures": ["tests/fixtures/generated/minimal.dex", "tests/fixtures/generated/q03/q03-domains.dex"]},
     {"source": "bindings/android/tests/jni_host/MethodStreamBatchTest.java", "class": "MethodStreamBatchTest", "fixtures": ["tests/fixtures/generated/q03/q03-domains.dex"]},
     {"source": "bindings/android/tests/jni_host/ParallelDexQueryHostTest.java", "class": "ParallelDexQueryHostTest", "fixtures": ["tests/fixtures/generated/archive/multidex.apk", "bindings/android/tests/jni_host/fixtures/reflection-method-uses.json", "tests/fixtures/generated/multisource/resource-only.apk"]},
+    {"source": "bindings/android/tests/jni_host/ParallelDexQueryLimitHostTest.java", "class": "ParallelDexQueryLimitHostTest", "fixtures": ["tests/fixtures/method_batch/many.dex"]},
     {"source": "bindings/android/tests/jni_host/ParallelFastDexQueryHostTest.java", "class": "ParallelFastDexQueryHostTest", "fixtures": ["tests/fixtures/generated/archive/multidex.apk", "tests/fixtures/generated/multisource/resource-only.apk"]},
     {"source": "bindings/android/tests/jni_host/NativeApkFastQueryHostTest.java", "class": "NativeApkFastQueryHostTest", "fixtures": ["tests/fixtures/generated/archive/multidex.apk", "tests/fixtures/generated/multisource/resource-only.apk"]},
     {"source": "bindings/android/tests/jni_host/ThreadLimitHostTest.java", "class": "ThreadLimitHostTest", "fixtures": ["tests/fixtures/generated/archive/multidex.apk"]},

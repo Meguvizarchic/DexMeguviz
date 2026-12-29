@@ -1,7 +1,7 @@
 // Explicit synchronous non-scoped method-v1 multi-query; caller owns the snapshot monitor.
 namespace {
 struct MultiBatchDeleter {void operator()(dmg_multi_batch_v1* p)const noexcept{if(p)dmg_multi_batch_release_v1(p);}};
-constexpr jsize max_batch_rules=32;
+constexpr jsize max_batch_rules=32,max_planned_rules=256;
 constexpr uint64_t max_batch_json_bytes=1024u*1024u,max_batch_cache_bytes=16u*1024u*1024u;
 void batch_failure(JNIEnv* env,dmg_status status,int index,const dmg_error* error=nullptr) noexcept {
     if(env->ExceptionCheck())return;
@@ -128,5 +128,53 @@ extern "C" JNIEXPORT jobject JNICALL Java_io_github_jichuo1_dexmeguviz_NativeEng
         }
         const DeclaredMethodScope unused;
         return execute_compiled_method_batch(env,owner,queries,identities,cache_bytes,cache_work,JNI_FALSE,false,unused,DMG_MULTI_FUSE_METHOD_ENUM_V1);
+    }catch(const std::bad_alloc&){batch_failure(env,DMG_OUT_OF_MEMORY,-1);}catch(...){batch_failure(env,DMG_INTERNAL_ERROR,-1);}return nullptr;
+}
+
+// Query indices grouped into the suggested batches; fusable queries share none with the others.
+static jobjectArray planned_batches(JNIEnv* env,const std::vector<dmg_query*>& queries) {
+    const auto total=static_cast<uint32_t>(queries.size());constexpr auto size=static_cast<uint32_t>(max_batch_rules);
+    std::vector<uint32_t> order(queries.size());uint32_t fusable=0;const auto status=dmg_multi_batch_order_v1(queries.data(),total,order.data(),&fusable);
+    if(status!=DMG_OK||fusable>total){batch_failure(env,status==DMG_OK?DMG_INTERNAL_ERROR:status,-1);return nullptr;}
+    const std::vector<jint> values(order.begin(),order.end());const auto count=(fusable+size-1)/size+(total-fusable+size-1)/size;
+    const auto cls=env->FindClass("[I");if(!cls||env->ExceptionCheck())return nullptr;
+    const auto out=env->NewObjectArray(static_cast<jsize>(count),cls,nullptr);if(!out||env->ExceptionCheck()){if(!env->ExceptionCheck())batch_failure(env,DMG_OUT_OF_MEMORY,-1);return nullptr;}
+    jsize index=0;
+    for(uint32_t first=0;first<total;){
+        const auto last=std::min(first<fusable?fusable:total,first+size);const auto length=static_cast<jsize>(last-first);
+        const auto batch=env->NewIntArray(length);if(!batch||env->ExceptionCheck()){if(!env->ExceptionCheck())batch_failure(env,DMG_OUT_OF_MEMORY,-1);return nullptr;}
+        env->SetIntArrayRegion(batch,0,length,values.data()+first);if(!env->ExceptionCheck())env->SetObjectArrayElement(out,index++,batch);
+        env->DeleteLocalRef(batch);if(env->ExceptionCheck())return nullptr;
+        first=last;
+    }
+    return out;
+}
+extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_jichuo1_dexmeguviz_NativeEngine_nativeMethodStreamPlanBatches(JNIEnv* env,jclass,jlong stream_token) noexcept {
+    try {
+        const auto stream=lookup_method_stream(stream_token);if(!stream){native_failure(env,DMG_CLOSED);return nullptr;}
+        std::vector<dmg_query*> queries;queries.reserve(stream->queries.size());for(const auto& q:stream->queries)queries.push_back(q.get());
+        return planned_batches(env,queries);
+    }catch(const std::bad_alloc&){batch_failure(env,DMG_OUT_OF_MEMORY,-1);}catch(...){batch_failure(env,DMG_INTERNAL_ERROR,-1);}return nullptr;
+}
+extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_jichuo1_dexmeguviz_MethodBatchQuery_nativePlanBatches(JNIEnv* env,jclass,jobjectArray inputs) noexcept {
+    try {
+        if(!inputs){java_exception(env,"java/lang/NullPointerException","rules are required");return nullptr;}
+        const auto count=env->GetArrayLength(inputs);if(env->ExceptionCheck())return nullptr;
+        if(count>max_planned_rules){java_exception(env,"java/lang/IllegalArgumentException","at most 256 rules can be planned");return nullptr;}
+        dmg_engine* raw_engine=nullptr;dmg_error error{};auto status=dmg_engine_create(nullptr,&raw_engine,&error);
+        if(status!=DMG_OK||!raw_engine){if(raw_engine)dmg_engine_release(raw_engine);batch_failure(env,status==DMG_OK?DMG_INTERNAL_ERROR:status,-1,&error);return nullptr;}
+        const std::unique_ptr<dmg_engine,EngineDeleter> engine(raw_engine);
+        std::vector<std::unique_ptr<dmg_query,QueryDeleter>> owned;std::vector<dmg_query*> queries;owned.reserve(static_cast<size_t>(count));queries.reserve(static_cast<size_t>(count));
+        for(jsize i=0;i<count;++i){
+            const auto bytes=static_cast<jbyteArray>(env->GetObjectArrayElement(inputs,i));if(env->ExceptionCheck())return nullptr;
+            if(!bytes){batch_failure(env,DMG_INVALID_ARGUMENT,i);return nullptr;}
+            const auto length=env->GetArrayLength(bytes);if(env->ExceptionCheck()){env->DeleteLocalRef(bytes);return nullptr;}
+            if(static_cast<uint64_t>(length)>max_query_bytes){env->DeleteLocalRef(bytes);batch_failure(env,DMG_BUDGET_EXCEEDED,i);return nullptr;}
+            std::vector<uint8_t> json(static_cast<size_t>(length));if(length)env->GetByteArrayRegion(bytes,0,length,reinterpret_cast<jbyte*>(json.data()));env->DeleteLocalRef(bytes);if(env->ExceptionCheck())return nullptr;
+            dmg_query* raw=nullptr;error={};status=dmg_query_compile_json(engine.get(),json.data(),json.size(),&raw,&error);
+            if(status!=DMG_OK||!raw){if(raw)dmg_query_release(raw);batch_failure(env,status==DMG_OK?DMG_INTERNAL_ERROR:status,i,&error);return nullptr;}
+            owned.emplace_back(raw);queries.push_back(raw);
+        }
+        return planned_batches(env,queries);
     }catch(const std::bad_alloc&){batch_failure(env,DMG_OUT_OF_MEMORY,-1);}catch(...){batch_failure(env,DMG_INTERNAL_ERROR,-1);}return nullptr;
 }
