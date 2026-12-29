@@ -22,11 +22,13 @@ namespace dexmeguviz::runtime { extern std::atomic<size_t> test_prepare_workers,
 
 namespace dexmeguviz {
 inline constexpr size_t max_ordered_workers = 4;
-inline size_t ordered_workers() noexcept {
+// A limit of 0 leaves the number to the library.
+inline size_t ordered_workers(size_t limit = 0) noexcept {
+    const size_t most = limit ? std::min(limit, max_ordered_workers) : max_ordered_workers;
 #ifdef DMG_TEST_PREPARE_FAULTS
-    if (const size_t forced = runtime::test_prepare_workers) return std::min(forced, max_ordered_workers);
+    if (const size_t forced = runtime::test_prepare_workers) return std::min(forced, most);
 #endif
-    return std::min<size_t>(max_ordered_workers, std::thread::hardware_concurrency());
+    return std::min<size_t>(most, std::thread::hardware_concurrency());
 }
 struct FirstFailure {
     size_t index;

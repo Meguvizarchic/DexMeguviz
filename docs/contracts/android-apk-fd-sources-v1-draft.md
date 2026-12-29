@@ -2,7 +2,7 @@
 
 `NativeEngine.openApkFdSources` 是独立同步入口，只接收 1–8 个调用方显式提供的 APK fd 范围、唯一 slot、allowNoDex、可选 expected SHA-256 及所有显式预算；调用方保有原 fd 所有权，调用期间须保持 fd/文件有效与内容稳定。JNI 对入参数组做复制并复核，核心在读取前对 fd 作独立复制/重开，按绝对偏移复制到受管内存，不改变原文件位置。整个调用不可取消，不保证 `Thread.interrupt` 或提前关闭原 fd 停止作业；不得在 UI 线程调用。任何失败不发布部分快照，核心不会关闭 caller fd。
 
-`ApkFdLimits` 要求调用方明确设置 Engine owned、每来源、每APK、全部APK、每DEX、全部DEX、目录条目、目录字节及总名称字节上限；新 JNI 防御性硬限分别为 Engine owned≤1GiB、单来源≤512MiB、累计APK≤4GiB、目录≤16MiB、名称≤8MiB、条目≤100000，展开来源≤64。`maxDex≤maxSource`、`maxArchive≤maxSource`、`maxTotalDex≤owned`；超过上限明确拒绝，没有自动调大或预分配。账本不含 OS/JVM/RSS/映射元数据，32位地址空间和系统内存可提前不足。旧 `openSources(byte[][],...)` 及其总输入/解压16MiB限制不变。
+`ApkFdLimits` 要求调用方明确设置 Engine owned、每来源、每APK、全部APK、每DEX、全部DEX、目录条目、目录字节及总名称字节上限；新 JNI 防御性硬限分别为 Engine owned≤1GiB、单来源≤512MiB、累计APK≤4GiB、目录≤16MiB、名称≤8MiB、条目≤100000，展开来源≤64。`maxDex≤maxSource`、`maxArchive≤maxSource`、`maxTotalDex≤owned`；超过上限明确拒绝，没有自动调大或预分配。账本不含 OS/JVM/RSS/映射元数据，32位地址空间和系统内存可提前不足。可选 `maxThreads`（0–4，默认0自动，1只用调用线程）限制打开及该快照上融合查询的线程数，不改变结果。旧 `openSources(byte[][],...)` 及其总输入/解压16MiB限制不变。
 
 `AndroidApkSources.plan/open` 只读取调用方传入的 `ApplicationInfo.sourceDir/splitNames/splitSourceDirs` 并复制列表，不调用 PackageManager、枚举设备或自动枚举其他包；open 会读取 caller 指定的 APK 文件；base先于Android给出的split顺序，不按路径或DEX内容去重。split slot 为 `split.`+完整splitName，必须唯一、非空、可打印非空白ASCII且总长度≤128，base slot为`base`；路径字符串必须是平台绝对非根路径、非空、无NUL且不含 `.`/`..` 路径段，重复原路径明确拒绝，不做realpath。splitName/path/allowNoDex 数组不一致或超过7个split明确失败，不按 publicSourceDir 补缺；调用时不得并发修改 ApplicationInfo/数组。计划另保存调用者传入 ApplicationInfo 的 packageName 观察值；可选 `LoaderDeclaration` 保存调用方的 loader/generation 对象引用（generation不得为null、loader可为bootstrap null），引用对象可能变化，非序列化 token、版本信息、包签名或认证。两者均不进入 Snapshot 身份，也不证明 loader 实际可见性。此计划仅代表这次取到的静态元数据，不声称完整安装集、loader顺序或动态来源。
 

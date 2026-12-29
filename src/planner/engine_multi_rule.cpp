@@ -44,7 +44,7 @@ EngineMultiResult execute_engine_multi(std::shared_ptr<runtime::EngineState> own
     for(const auto& input:out.dataset->inputs)slots.push_back(input.slot);
     const reference::DatasetView view{sources,slots,out.dataset->scope_complete};
     const auto run=[&](std::span<std::byte> arena,uint64_t work){
-        return execute(view,internal_rules,control,arena,work,fused_methods,ordered_workers());
+        return execute(view,internal_rules,control,arena,work,fused_methods,ordered_workers(out.owner->max_threads));
     };
     // Fresh Engine allocations cannot overlap any still-live valid allocation,
     // including nested Plan storage, source storage, results or resource state.

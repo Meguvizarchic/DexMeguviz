@@ -275,8 +275,8 @@ def check_apk_fd_class(clazz,name):
     methods={(m['name'],m['descriptor'],m['access']) for m in clazz['methods'] if m['access']&1};fields={(f['name'],f['descriptor'],f['access']) for f in clazz['fields'] if f['access']&1}
     if name=='ApkFdLimits':
         names=['ownedBytes','maxSourceBytes','maxArchiveBytes','maxTotalArchiveBytes','maxDexBytes','maxTotalDexBytes','maxCentralDirectoryBytes','maxTotalNameBytes']
-        want={(x.encode(),b'J',17) for x in names}|{(b'maxEntries',b'I',17),(b'MAX_OWNED_BYTES',b'J',25),(b'MAX_SOURCE_BYTES',b'J',25)}
-        if fields!=want or methods!={(b'<init>',b'(JJJJJJIJJ)V',1)}:raise ValueError('unexpected APK fd limits ABI')
+        want={(x.encode(),b'J',17) for x in names}|{(b'maxEntries',b'I',17),(b'maxThreads',b'I',17),(b'MAX_OWNED_BYTES',b'J',25),(b'MAX_SOURCE_BYTES',b'J',25)}
+        if fields!=want or methods!={(b'<init>',b'(JJJJJJIJJ)V',1),(b'<init>',b'(JJJJJJIJJI)V',1)}:raise ValueError('unexpected APK fd limits ABI')
     elif name=='ApkMetadataPlan':
         decl=b'L'+prefix+b'ApkMetadataPlan$LoaderDeclaration;';result=b'L'+prefix+b'ApkMetadataPlan;'
         want={(b'entries',b'()Ljava/util/List;',1),(b'from',b'(Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;Z[Z)'+result,9),

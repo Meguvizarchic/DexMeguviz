@@ -25,7 +25,7 @@ sha=lambda path:hashlib.sha256(path.read_bytes()).hexdigest()
 if sha(fixture)!='dd0e9527dda007481637b6b43393a8239635e85fa006b452092dcc064c3e456f':raise SystemExit('unexpected fixed fixture')
 out.mkdir();project=out/'project';project.mkdir()
 inputs={}
-for folder in ('src','include','cli','cmake','third_party/miniz'):
+for folder in ('src','include','cli','cmake','third_party/miniz','third_party/libdeflate'):
     shutil.copytree(source/folder,project/folder,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
 for rel in ('CMakeLists.txt','bindings/android/tests/jni_host/CMakeLists.txt','bindings/android/dexmeguviz-android/src/main/cpp/dexmeguviz_jni.cpp'):
     target=project/rel;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(source/rel,target)

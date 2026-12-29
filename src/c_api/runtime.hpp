@@ -45,6 +45,7 @@ struct EngineState {
     AccountResource source_resource,fact_resource,scratch_resource,query_resource,result_resource,control_resource;
     uint64_t max_source_bytes;
     uint32_t max_jobs;
+    std::atomic<uint32_t> max_threads{0};
     std::mutex admission;
     bool closed=false;
     uint32_t active_jobs=0;

@@ -18,9 +18,9 @@ for path,h in cs['inputs_after'].items():
  path=Path(path)
  try:rel=path.relative_to(core_root)
  except ValueError:continue
- if rel.parts[0] in ('src','include','cmake') or rel.as_posix() in ('CMakeLists.txt','cli/main.cpp','cli/json.hpp') or rel.parts[:2]==('third_party','miniz'):
+ if rel.parts[0] in ('src','include','cmake') or rel.as_posix() in ('CMakeLists.txt','cli/main.cpp','cli/json.hpp') or rel.parts[:2] in (('third_party','miniz'),('third_party','libdeflate')):
   assert sha(path)==h and sha(root/rel)==h,rel;selected.add(rel.as_posix())
-required={p.relative_to(core_root).as_posix() for d in ('src','include','cmake','third_party/miniz') for p in (core_root/d).rglob('*') if p.is_file() and '__pycache__' not in p.parts and p.suffix!='.pyc'}
+required={p.relative_to(core_root).as_posix() for d in ('src','include','cmake','third_party/miniz','third_party/libdeflate') for p in (core_root/d).rglob('*') if p.is_file() and '__pycache__' not in p.parts and p.suffix!='.pyc'}
 required.update(('CMakeLists.txt','cli/main.cpp','cli/json.hpp'));assert required and required<=selected,(len(required),len(selected),sorted(required-selected)[:5])
 jdk=a.jdk_home.resolve()/'bin';java=jdk/'java.exe';javac=jdk/'javac.exe';test=root/'bindings/android/tests/jni_host/InheritedTargetUseGraphTest.java';fixture=root/'tests/fixtures/generated/inherited-use/local-target.dex';parent=root/'tests/fixtures/generated/inherited/root.dex';inputs=[aar,dll,cli,cli_summary,java,javac,test,fixture,parent,base/'source-before.json',base/'jni-evidence/summary.json',base/'evidence-v2/summary.json',Path(__file__)];inputs.extend(root/rel for rel in sources);inputs.extend(core_root/rel for rel in required);before={str(q):sha(q) for q in inputs}
 with zipfile.ZipFile(aar) as z:data=z.read('classes.jar')

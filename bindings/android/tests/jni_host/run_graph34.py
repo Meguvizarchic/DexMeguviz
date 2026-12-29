@@ -14,7 +14,7 @@ root=a.root.resolve(strict=True);out=a.out.resolve();workspace=Path(r'<LOCAL_PAT
 if not out.is_relative_to(workspace) or out==workspace or out.is_relative_to(root) or out.exists():raise SystemExit('output must be new directory outside source')
 out.mkdir();sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
 paths=[]
-for folder in ('src','include','cli','cmake','third_party/miniz','bindings/android/dexmeguviz-android/src','bindings/android/tests/jni_host','bindings/android/tests/kotlin_host'):
+for folder in ('src','include','cli','cmake','third_party/miniz','third_party/libdeflate','bindings/android/dexmeguviz-android/src','bindings/android/tests/jni_host','bindings/android/tests/kotlin_host'):
     paths.extend(p for p in (root/folder).rglob('*') if p.is_file() and '__pycache__' not in p.parts and p.suffix!='.pyc')
 paths.extend([root/'CMakeLists.txt',root/'bindings/android/tests/jni_host/CMakeLists.txt',root/'tests/fixtures/generators/generate_dex.py',root/'tests/fixtures/generated/definition_catalog/definitions.dex',root/'tests/fixtures/generated/multisource/reverse-stored.apk',root/'tests/fixtures/generated/multisource/resource-only.apk',root/'bindings/android/tests/jni_host/fixtures-entity32/empty-nul.dex'])
 paths=list(dict.fromkeys(paths));before={str(x):sha(x) for x in paths};(out/'source-before.json').write_text(json.dumps(before,indent=2)+'\n',encoding='utf-8')

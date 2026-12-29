@@ -676,6 +676,35 @@ if(DMG_BUILD_TESTS AND NOT ANDROID)
   add_test(NAME debug_info_semantics_cli COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/integration/debug_info_semantics_test.py" --exe $<TARGET_FILE:dmg_debug_association_probe> --default-exe $<TARGET_FILE:dexmeguviz> --fixture "${CMAKE_SOURCE_DIR}/tests/fixtures/generated/extended/shared-items.dex" --root "${CMAKE_SOURCE_DIR}")
   add_test(NAME debug_address_line COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/integration/debug_address_line_test.py" --exe $<TARGET_FILE:dmg_debug_association_probe> --default-exe $<TARGET_FILE:dexmeguviz> --fixture "${CMAKE_SOURCE_DIR}/tests/fixtures/generated/extended/shared-items.dex" --generator "${CMAKE_SOURCE_DIR}/tests/integration/debug_info_semantics_test.py")
   add_test(NAME debug_association_fault COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/integration/debug_association_fault_test.py" --exe $<TARGET_FILE:dmg_debug_association_fault_tests> --fixture "${CMAKE_SOURCE_DIR}/tests/fixtures/generated/extended/shared-items.dex" --generator "${CMAKE_SOURCE_DIR}/tests/integration/debug_info_semantics_test.py")
+  add_executable(dmg_apk_fd_fault_tests tests/native/apk_fd_fault_tests.cpp ${DMG_CORE_SOURCES})
+  target_compile_features(dmg_apk_fd_fault_tests PRIVATE cxx_std_20)
+  target_include_directories(dmg_apk_fd_fault_tests PRIVATE include src)
+  target_link_libraries(dmg_apk_fd_fault_tests PRIVATE Threads::Threads dmg_miniz)
+  target_compile_definitions(dmg_apk_fd_fault_tests PRIVATE DMG_TEST_ALLOC_FAILURES=1 DMG_TEST_APK_FD_READ_BARRIER=1)
+  if(MSVC)
+    target_compile_definitions(dmg_apk_fd_fault_tests PRIVATE _ITERATOR_DEBUG_LEVEL=0 _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(dmg_apk_fd_fault_tests PRIVATE /W4 /permissive- /utf-8)
+  endif()
+  add_test(NAME apk_fd_fault COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/tests/integration/apk_fd_fault_test.py"
+    --exe $<TARGET_FILE:dmg_apk_fd_fault_tests>
+    --generator "${CMAKE_SOURCE_DIR}/tests/fixtures/generators/apk_fd_fault_fixtures.py"
+    --dex "${CMAKE_SOURCE_DIR}/tests/fixtures/generated/minimal.dex"
+    --apk "${CMAKE_SOURCE_DIR}/tests/fixtures/generated/archive/multidex.apk"
+    --resource "${CMAKE_SOURCE_DIR}/tests/fixtures/generated/multisource/resource-only.apk")
+  if(NOT WIN32)
+    foreach(name apk_fd_cloexec apk_fd_cloexec_unsupported)
+      add_executable(dmg_${name}_tests tests/native/apk_fd_cloexec_tests.cpp ${DMG_CORE_SOURCES})
+      target_compile_features(dmg_${name}_tests PRIVATE cxx_std_20)
+      target_include_directories(dmg_${name}_tests PRIVATE include src)
+      target_link_libraries(dmg_${name}_tests PRIVATE Threads::Threads dmg_miniz)
+      target_compile_definitions(dmg_${name}_tests PRIVATE DMG_TEST_APK_FD_DUP_BARRIER=1)
+      add_test(NAME ${name} COMMAND dmg_${name}_tests
+        "${CMAKE_SOURCE_DIR}/tests/fixtures/generated/archive/multidex.apk"
+        "${CMAKE_SOURCE_DIR}/tests/fixtures/generated/minimal.dex")
+    endforeach()
+    # Builds the fd entry as if the platform lacked an atomic close-on-exec duplicate.
+    target_compile_definitions(dmg_apk_fd_cloexec_unsupported_tests PRIVATE DMG_TEST_APK_NO_CLOEXEC=1)
+  endif()
   add_test(NAME allocation_failure COMMAND dmg_fault_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/generated/minimal.dex")
   add_test(NAME c_api_oom_sweep COMMAND dmg_c_api_oom_sweep_tests)
   add_test(NAME q09_job COMMAND dmg_q09_job_tests "${CMAKE_SOURCE_DIR}/tests/fixtures/generated/method_facts/method-uses.dex" "${CMAKE_SOURCE_DIR}/tests/fixtures/generated/definition_catalog/definitions.dex")

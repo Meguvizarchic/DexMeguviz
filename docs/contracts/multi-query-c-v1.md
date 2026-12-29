@@ -26,7 +26,7 @@ Snapshot 已关闭或 Engine admission 已关闭时拒绝启动；通过 admissi
 
 单遍内，需求仅含 strings/invokes/fields 的规则按需求并集共享同一方法的一次 checked 解码，并共用一份方法元数据视图；含其他需求的规则仍各自取得事实。共享解码遇到解码错误、Engine 预算不足，或规则剩余 work 不足以覆盖该次解码时，该规则退回自己的事实收集，错误码、偏移与逻辑 work 按标量记账；系统分配失败不重试，由触发该次解码的规则报告。解码缓冲和元数据筛选表是可选的加速存储，分配不到时只停用该存储，不使任何规则失败。各规则的 `methods_decoded`、`code_units` 与 `work_units` 仍是逻辑计数，不随共享减少。启用缓存时，批次 `physical_collects` 计入共享解码尝试；规则由共享解码满足时不访问事实缓存，因此 `cache_hits`、`cache_builds` 与 `cache_work_charged` 可以为 0，不能据此判断没有共享。
 
-快照含多个 DEX 且全部规则的需求仅含 strings/invokes/fields 时，单遍最多用 4 个线程（含调用线程，且不超过硬件线程数）分别扫描各 DEX，再按来源顺序合并；函数返回前所有线程均已结束，线程无法创建时由其余线程完成。每个 DEX 先按规则的完整上限扫描，某条规则在任一 DEX 出错、触及结果上限，或各 DEX 的 work、行数合计超过上限时，只有该规则丢弃并行结果并按来源顺序重新执行，其状态、错误与计数以重新执行为准。因此并行不改变各规则的候选、见证、逻辑计数和上限位置，但会提高临时内存峰值，被丢弃的扫描也计入批次 `physical_collects`；并行阶段遇到的 Engine 预算不足或系统分配失败，若重新执行时不再出现，则不会报告。
+快照含多个 DEX 且全部规则的需求仅含 strings/invokes/fields 时，单遍最多用 4 个线程（含调用线程，且不超过硬件线程数与 `dmg_engine_set_max_threads_v1` 设定的上限）分别扫描各 DEX，再按来源顺序合并；函数返回前所有线程均已结束，线程无法创建时由其余线程完成。每个 DEX 先按规则的完整上限扫描，某条规则在任一 DEX 出错、触及结果上限，或各 DEX 的 work、行数合计超过上限时，只有该规则丢弃并行结果并按来源顺序重新执行，其状态、错误与计数以重新执行为准。因此并行不改变各规则的候选、见证、逻辑计数和上限位置，但会提高临时内存峰值，被丢弃的扫描也计入批次 `physical_collects`；并行阶段遇到的 Engine 预算不足或系统分配失败，若重新执行时不再出现，则不会报告。
 
 Android 的 `MethodStream.queryMethodsBatch` 可对预编译的方法计划显式建议此标志，结果和限制见 `jni-method-stream-v1-draft.md`；`MethodBatchQuery.execute` 也传入此标志，`ScopedMethodBatchQuery.execute` 因含显式 scope 不传。规则超过 32 条或含 DEX 041 来源时同样整体回退，不另行报告。内存分配交错会改变 Engine 紧预算下的失败时机和峰值；执行不支持取消。`dmg_multi_batch_v1` 仍原子返回且保留默认的首个规则错误选择。此原型暂不保证所有失败路径或并发环境等价。
 

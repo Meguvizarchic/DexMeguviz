@@ -449,23 +449,23 @@ static jlong open_apk_fd_sources_impl(JNIEnv* env,jintArray fds,jlongArray offse
         if(!fds||!offsets||!lengths||!slots||!allow_no_dex||!limits){java_exception(env,"java/lang/NullPointerException","fd inputs and limits are required");return 0;}
         const auto count=env->GetArrayLength(fds);if(env->ExceptionCheck())return 0;
         if(count<1||count>max_raw_sources||env->GetArrayLength(offsets)!=count||env->GetArrayLength(lengths)!=count||
-           env->GetArrayLength(slots)!=count||env->GetArrayLength(allow_no_dex)!=count||env->GetArrayLength(limits)!=9||
+           env->GetArrayLength(slots)!=count||env->GetArrayLength(allow_no_dex)!=count||env->GetArrayLength(limits)!=10||
            (expected&&env->GetArrayLength(expected)!=count)||(keep_alive&&env->GetArrayLength(keep_alive)!=count)){
             if(!env->ExceptionCheck())java_exception(env,"java/lang/IllegalArgumentException","invalid fd source array lengths");return 0;
         }
         if(env->ExceptionCheck())return 0;
         std::array<jint,max_raw_sources> descriptors{};std::array<jlong,max_raw_sources> at{},sizes{};
-        std::array<jboolean,max_raw_sources> allow{};std::array<jlong,9> budgets{};
+        std::array<jboolean,max_raw_sources> allow{};std::array<jlong,10> budgets{};
         env->GetIntArrayRegion(fds,0,count,descriptors.data());if(env->ExceptionCheck())return 0;
         env->GetLongArrayRegion(offsets,0,count,at.data());if(env->ExceptionCheck())return 0;
         env->GetLongArrayRegion(lengths,0,count,sizes.data());if(env->ExceptionCheck())return 0;
         env->GetBooleanArrayRegion(allow_no_dex,0,count,allow.data());if(env->ExceptionCheck())return 0;
-        env->GetLongArrayRegion(limits,0,9,budgets.data());if(env->ExceptionCheck())return 0;
+        env->GetLongArrayRegion(limits,0,10,budgets.data());if(env->ExceptionCheck())return 0;
         constexpr jlong owned_cap=1ll<<30,source_cap=512ll<<20;
         if(budgets[0]<1||budgets[0]>owned_cap||budgets[1]<1||budgets[1]>source_cap||
            budgets[2]<1||budgets[2]>budgets[1]||budgets[3]<1||budgets[3]>8ll*source_cap||
            budgets[4]<1||budgets[4]>budgets[1]||budgets[5]<1||budgets[5]>budgets[0]||
-           budgets[6]<1||budgets[6]>100000||budgets[7]<1||budgets[7]>(16ll<<20)||budgets[8]<1||budgets[8]>(8ll<<20)){
+           budgets[6]<1||budgets[6]>100000||budgets[7]<1||budgets[7]>(16ll<<20)||budgets[8]<1||budgets[8]>(8ll<<20)||budgets[9]<0||budgets[9]>4){
             java_exception(env,"java/lang/IllegalArgumentException","invalid fd source limits");return 0;
         }
         std::array<std::array<char,max_slot_chars+1>,max_raw_sources> keys{};
@@ -500,6 +500,7 @@ static jlong open_apk_fd_sources_impl(JNIEnv* env,jintArray fds,jlongArray offse
         const dmg_engine_options engine_options{sizeof(dmg_engine_options),DMG_ABI_VERSION,static_cast<uint64_t>(budgets[0]),0,static_cast<uint64_t>(budgets[1]),4,0};
         auto status=dmg_engine_create(&engine_options,&raw_engine,&error);if(status!=DMG_OK){if(raw_engine)dmg_engine_release(raw_engine);native_failure(env,status,&error);return 0;}
         if(!raw_engine){native_failure(env,DMG_INTERNAL_ERROR);return 0;}std::unique_ptr<dmg_engine,EngineDeleter> engine(raw_engine);
+        status=dmg_engine_set_max_threads_v1(engine.get(),static_cast<uint32_t>(budgets[9]));if(status!=DMG_OK){native_failure(env,status);return 0;}
         std::array<dmg_apk_fd_spec_v1,max_raw_sources> specs{};
         for(jsize i=0;i<count;++i)specs[i]={sizeof(dmg_apk_fd_spec_v1),DMG_ABI_VERSION,descriptors[i],allow[i]?1u:0u,
             static_cast<uint64_t>(at[i]),static_cast<uint64_t>(sizes[i]),keys[i].data(),"apk",has_hash[i]?hashes[i].data():nullptr};
@@ -568,18 +569,18 @@ Java_io_github_jichuo1_dexmeguviz_NativeEngine_nativeOpenApkPaths(JNIEnv* env,jc
         if(!paths||!slots||!allow_no_dex||!limits){java_exception(env,"java/lang/NullPointerException","paths and limits are required");return 0;}
         const auto count=env->GetArrayLength(paths);if(env->ExceptionCheck())return 0;
         if(count<1||count>max_raw_sources||env->GetArrayLength(slots)!=count||env->GetArrayLength(allow_no_dex)!=count||
-           env->GetArrayLength(limits)!=9||(expected&&env->GetArrayLength(expected)!=count)){
+           env->GetArrayLength(limits)!=10||(expected&&env->GetArrayLength(expected)!=count)){
             if(!env->ExceptionCheck())java_exception(env,"java/lang/IllegalArgumentException","invalid path source array lengths");return 0;
         }
         if(env->ExceptionCheck())return 0;
-        std::array<jlong,9> budgets{};std::array<jboolean,max_raw_sources> allow{};
-        env->GetLongArrayRegion(limits,0,9,budgets.data());if(env->ExceptionCheck())return 0;
+        std::array<jlong,10> budgets{};std::array<jboolean,max_raw_sources> allow{};
+        env->GetLongArrayRegion(limits,0,10,budgets.data());if(env->ExceptionCheck())return 0;
         env->GetBooleanArrayRegion(allow_no_dex,0,count,allow.data());if(env->ExceptionCheck())return 0;
         constexpr jlong owned_cap=1ll<<30,source_cap=512ll<<20;
         if(budgets[0]<1||budgets[0]>owned_cap||budgets[1]<1||budgets[1]>source_cap||
            budgets[2]<1||budgets[2]>budgets[1]||budgets[3]<1||budgets[3]>8ll*source_cap||
            budgets[4]<1||budgets[4]>budgets[1]||budgets[5]<1||budgets[5]>budgets[0]||budgets[6]<1||budgets[6]>100000||
-           budgets[7]<1||budgets[7]>(16ll<<20)||budgets[8]<1||budgets[8]>(8ll<<20)){
+           budgets[7]<1||budgets[7]>(16ll<<20)||budgets[8]<1||budgets[8]>(8ll<<20)||budgets[9]<0||budgets[9]>4){
             java_exception(env,"java/lang/IllegalArgumentException","invalid fd source limits");return 0;
         }
         std::array<std::array<char,max_slot_chars+1>,max_raw_sources> keys{};

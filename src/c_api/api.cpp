@@ -7,6 +7,7 @@
 // Part I of LICENSE. Part I controls absolutely over Part II.
 
 #include "runtime.hpp"
+#include "source/ordered_work.hpp"
 #include "source/sha1.hpp"
 #include "miniz.h"
 #include <algorithm>
@@ -79,6 +80,10 @@ const char* dmg_capabilities(){return "dex-query-method-v1;dex-query-entity-v2;d
 const char* dmg_status_name(dmg_status s){switch(s){case DMG_OK:return "Complete";case DMG_INVALID_ARGUMENT:return "InvalidArgument";case DMG_CORRUPT_INPUT:return "CorruptInput";case DMG_UNSUPPORTED:return "Unsupported";case DMG_BUDGET_EXCEEDED:return "BudgetExceeded";case DMG_OUT_OF_MEMORY:return "OutOfMemory";case DMG_INTERNAL_ERROR:return "InternalError";case DMG_CLOSED:return "Closed";case DMG_SOURCE_MISMATCH:return "SourceMismatch";case DMG_CANCELLED:return "Cancelled";case DMG_DEADLINE_EXCEEDED:return "DeadlineExceeded";case DMG_NOT_READY:return "NotReady";case DMG_END_OF_STREAM:return "EndOfStream";default:return "UnknownStatus";}}
 dmg_status dmg_engine_create(const dmg_engine_options* o,dmg_engine** out,dmg_error* error){
     if(out)*out=nullptr;return guard([&]()->dmg_status{if(!out)return DMG_INVALID_ARGUMENT;auto e=make_engine(o);*out=handle<dmg_engine>(e);return DMG_OK;},error);
+}
+dmg_status dmg_engine_set_max_threads_v1(dmg_engine* e,uint32_t max_threads){
+    if(!e||max_threads>max_ordered_workers)return DMG_INVALID_ARGUMENT;
+    e->owner->max_threads.store(max_threads);return DMG_OK;
 }
 void dmg_engine_retain(dmg_engine* e){if(e)e->references.fetch_add(1,std::memory_order_relaxed);}
 void dmg_engine_release(dmg_engine* e){if(e&&e->references.fetch_sub(1,std::memory_order_acq_rel)==1)destroy(e);}

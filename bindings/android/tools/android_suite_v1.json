@@ -15,6 +15,7 @@
     {"source": "bindings/android/tests/jni_host/ParallelDexQueryHostTest.java", "class": "ParallelDexQueryHostTest", "fixtures": ["tests/fixtures/generated/archive/multidex.apk", "bindings/android/tests/jni_host/fixtures/reflection-method-uses.json", "tests/fixtures/generated/multisource/resource-only.apk"]},
     {"source": "bindings/android/tests/jni_host/ParallelFastDexQueryHostTest.java", "class": "ParallelFastDexQueryHostTest", "fixtures": ["tests/fixtures/generated/archive/multidex.apk", "tests/fixtures/generated/multisource/resource-only.apk"]},
     {"source": "bindings/android/tests/jni_host/NativeApkFastQueryHostTest.java", "class": "NativeApkFastQueryHostTest", "fixtures": ["tests/fixtures/generated/archive/multidex.apk", "tests/fixtures/generated/multisource/resource-only.apk"]},
+    {"source": "bindings/android/tests/jni_host/ThreadLimitHostTest.java", "class": "ThreadLimitHostTest", "fixtures": ["tests/fixtures/generated/archive/multidex.apk"]},
     {"source": "bindings/android/tests/jni_host/DexStreamSourcesTest.java", "class": "io.github.jichuo1.dexmeguviz.DexStreamSourcesTest", "fixtures": ["tests/fixtures/generated/minimal.dex", "tests/fixtures/generated/q03/q03-domains.dex", "tests/fixtures/generated/multisource/reverse-deflate.apk"]}
   ],
   "kotlin": [
