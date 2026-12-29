@@ -10,6 +10,7 @@
 // the one-by-one loop: same sources, same identities, same first error, no leaked budget.
 #include "dexmeguviz/dexmeguviz.h"
 #include "execution/budget/account.hpp"
+#include "source/sha256.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -34,7 +35,7 @@
 #endif
 
 namespace dexmeguviz::runtime {
-extern std::atomic<size_t> test_prepare_workers,test_prepare_thread_limit,test_prepare_fault_entry;
+extern std::atomic<size_t> test_prepare_workers,test_prepare_thread_limit,test_prepare_fault_entry,test_prepare_threads_started;
 extern std::atomic<bool> test_prepare_fault_budget;
 }
 using namespace dexmeguviz;
@@ -58,16 +59,26 @@ void put(Bytes& out,uint32_t value,int size){for(int i=0;i<size;++i)out.push_bac
 
 std::string entry_name(size_t index){return index?"classes"+std::to_string(index+1)+".dex":"classes.dex";}
 
-Bytes stored_apk(const std::vector<Bytes>& dexes){
+// One fixed-Huffman block of literals: a small valid DEFLATE stream without a compressor.
+Bytes deflated(const Bytes& data){
+    Bytes out;uint32_t pending=0;int bits=0;
+    const auto bit=[&](uint32_t value){pending|=value<<bits;if(++bits==8){out.push_back(uint8_t(pending));pending=0;bits=0;}};
+    const auto code=[&](uint32_t value,int length){while(length--)bit((value>>length)&1u);};
+    bit(1);bit(1);bit(0);
+    for(const uint32_t value:data)value<144?code(0x30+value,8):code(0x190+value-144,9);
+    code(0,7);while(bits)bit(0);
+    return out;
+}
+Bytes make_apk(const std::vector<Bytes>& dexes,bool compress=false){
     Bytes out,directory;
     for(size_t i=0;i<dexes.size();++i){
-        const auto name=entry_name(i);const auto& dex=dexes[i];
+        const auto name=entry_name(i);const auto& dex=dexes[i];const auto body=compress?deflated(dex):dex;
         const auto crc=crc32(dex),size=uint32_t(dex.size()),at=uint32_t(out.size());
         const auto common=[&](Bytes& to){
-            put(to,20,2);put(to,0,2);put(to,0,2);put(to,0,2);put(to,33,2);
-            put(to,crc,4);put(to,size,4);put(to,size,4);put(to,uint32_t(name.size()),2);put(to,0,2);
+            put(to,20,2);put(to,0,2);put(to,compress?8:0,2);put(to,0,2);put(to,33,2);
+            put(to,crc,4);put(to,uint32_t(body.size()),4);put(to,size,4);put(to,uint32_t(name.size()),2);put(to,0,2);
         };
-        put(out,0x04034b50,4);common(out);out.insert(out.end(),name.begin(),name.end());out.insert(out.end(),dex.begin(),dex.end());
+        put(out,0x04034b50,4);common(out);out.insert(out.end(),name.begin(),name.end());out.insert(out.end(),body.begin(),body.end());
         put(directory,0x02014b50,4);put(directory,20,2);common(directory);
         put(directory,0,2);put(directory,0,2);put(directory,0,2);put(directory,0,4);put(directory,at,4);
         directory.insert(directory.end(),name.begin(),name.end());
@@ -99,16 +110,22 @@ struct Outcome {
     bool operator==(const Outcome&)const=default;
 };
 
-// identity covers order, entry names, digests, IDs and counts of every source.
-Outcome collect(Outcome out,dmg_snapshot* snapshot,const dmg_error& error,size_t per_input=SIZE_MAX){
+// identity covers the digest of every input and order, entry names, digests, IDs and counts of every source.
+Outcome collect(Outcome out,dmg_snapshot* snapshot,const dmg_error& error,size_t per_input=SIZE_MAX,bool verified=false){
     if(out.status!=DMG_OK){CHECK(!snapshot);out.offset=error.offset;out.message=error.message;return out;}
     CHECK(snapshot);
     dmg_snapshot_overview overview{};CHECK(dmg_snapshot_get_overview(snapshot,&overview)==DMG_OK);out.identity=overview.snapshot_id;
+    dmg_input_info input{};
+    for(uint32_t i=0;dmg_snapshot_get_input_info(snapshot,i,&input)==DMG_OK;++i){
+        CHECK((input.expected_digest_verified!=0)==verified&&input.container_metadata_checked==1);
+        for(const char* text:{input.slot_key,input.source_sha256,input.content_id}){out.identity+='|';out.identity+=text;}
+        out.identity+='|'+std::to_string(input.input_bytes);
+    }
     dmg_source_info info{};
     for(uint32_t i=0;dmg_snapshot_get_source_info(snapshot,i,&info)==DMG_OK;++i){
         CHECK(info.source_index==i&&info.archive_entry_name==entry_name(i%per_input)&&info.crc_verified==1);
         out.identity+='\n';out.identity+=info.archive_entry_name;
-        for(const char* text:{info.dex.source_sha256,info.dex.content_id,info.dex.occurrence_id,info.logical_dex_id}){out.identity+='|';out.identity+=text;}
+        for(const char* text:{info.dex.source_sha256,info.dex.content_id,info.dex.occurrence_id,info.logical_dex_id,info.archive_sha256}){out.identity+='|';out.identity+=text;}
         for(const uint64_t value:{uint64_t(info.dex.string_count),uint64_t(info.dex.class_count),uint64_t(info.dex.method_def_count),info.dex.source_bytes})out.identity+='|'+std::to_string(value);
     }
     dmg_snapshot_release(snapshot);return out;
@@ -155,14 +172,17 @@ struct TempFile {
         std::error_code ignored;std::filesystem::remove(path,ignored);
     }
 };
-Outcome open_fds(const Engine& engine,const std::vector<const TempFile*>& files,size_t per_input=SIZE_MAX){
+Outcome open_fds(const Engine& engine,const std::vector<const TempFile*>& files,size_t per_input=SIZE_MAX,const char* digest=nullptr,int64_t fail_allocation=-1,bool* injected=nullptr){
     const char* const slots[]={"base","split"};CHECK(files.size()<=2);
     std::vector<dmg_apk_fd_spec_v1> inputs;
-    for(size_t i=0;i<files.size();++i)inputs.push_back({sizeof(dmg_apk_fd_spec_v1),DMG_ABI_VERSION,files[i]->file,0,0,files[i]->size,slots[i],slots[i],nullptr});
+    for(size_t i=0;i<files.size();++i)inputs.push_back({sizeof(dmg_apk_fd_spec_v1),DMG_ABI_VERSION,files[i]->file,0,0,files[i]->size,slots[i],slots[i],digest});
     dmg_apk_fd_options_v1 options{sizeof(options),DMG_ABI_VERSION,"parallel",1,64,16u<<20,32u<<20,16u<<20,64u<<20,1000,0,1u<<20,1u<<20};
     dmg_snapshot* snapshot=nullptr;dmg_error error{};Outcome out;
+    test_fail_allocation_after(fail_allocation);
     out.status=dmg_snapshot_open_apk_fds_v1(engine.p,inputs.data(),uint32_t(inputs.size()),&options,&snapshot,&error);
-    return collect(std::move(out),snapshot,error,per_input);
+    if(injected)*injected=test_allocations_left<0;
+    test_fail_allocation_after(-1);
+    return collect(std::move(out),snapshot,error,per_input,digest!=nullptr);
 }
 
 struct Mode {
@@ -174,7 +194,7 @@ Outcome serial(const Engine& engine,const Bytes& apk){Mode mode(1);return open(e
 void same_result(const std::vector<Bytes>& dexes){
     Engine engine;
     for(size_t count:{size_t(1),size_t(2),size_t(3),dexes.size()}){
-        const auto apk=stored_apk({dexes.begin(),dexes.begin()+std::ptrdiff_t(count)});
+        const auto apk=make_apk({dexes.begin(),dexes.begin()+std::ptrdiff_t(count)});
         const auto expected=serial(engine,apk);CHECK(expected.status==DMG_OK);
         CHECK(size_t(std::count(expected.identity.begin(),expected.identity.end(),'\n'))==count);
         for(int repeat=0;repeat<10;++repeat)for(size_t threads:{size_t(0),size_t(1),size_t(2),SIZE_MAX}){
@@ -193,7 +213,7 @@ void first_error(const std::vector<Bytes>& dexes){
             first=std::min(first,i);
             if(i%2)broken[i][32]^=1;else broken[i][0]^=1;
         }
-        const auto apk=stored_apk(broken);const auto expected=serial(engine,apk);
+        const auto apk=make_apk(broken);const auto expected=serial(engine,apk);
         CHECK(expected.status!=DMG_OK&&expected.message.starts_with("DEX entry "+entry_name(first)+": "));
         for(int repeat=0;repeat<20;++repeat)for(size_t threads:{size_t(0),size_t(1),SIZE_MAX}){
             Mode mode(4,threads);CHECK(open(engine,apk)==expected);CHECK(engine.idle());
@@ -206,7 +226,7 @@ void first_error(const std::vector<Bytes>& dexes){
 }
 
 void budget(const std::vector<Bytes>& dexes){
-    const auto apk=stored_apk(dexes);
+    const auto apk=make_apk(dexes);
     uint64_t low=0,high=0;Outcome expected;
     {Engine engine;expected=serial(engine,apk);CHECK(expected.status==DMG_OK);high=engine.stats().peak_owned_bytes;}
     const auto parallel_peak=[&]{Engine engine;Mode mode(4);CHECK(open(engine,apk)==expected);return engine.stats().peak_owned_bytes;}();
@@ -233,7 +253,7 @@ void budget(const std::vector<Bytes>& dexes){
 }
 
 void allocation_failures(const std::vector<Bytes>& dexes){
-    const auto apk=stored_apk({dexes.begin(),dexes.begin()+3});Engine engine;const auto expected=serial(engine,apk);
+    const auto apk=make_apk({dexes.begin(),dexes.begin()+3});Engine engine;const auto expected=serial(engine,apk);
     // Unpacking reports a failed allocation as an exhausted quota, with or without threads.
     std::vector<Outcome> unpacking;
     const auto allowed=[&](const Outcome& got){
@@ -269,7 +289,7 @@ void descriptors(const std::vector<Bytes>& dexes){
         for(size_t threads:{size_t(0),size_t(1),size_t(2),SIZE_MAX}){Mode mode(4,threads);CHECK(matches(open_fds(engine,files,per_input),expected));CHECK(engine.idle());}
         for(size_t i=0;i<=last;++i){Mode mode(4,SIZE_MAX,i,true);CHECK(matches(open_fds(engine,files,per_input),expected));CHECK(engine.idle());}
     };
-    const auto apk=stored_apk(dexes);const TempFile good(apk);
+    const auto apk=make_apk(dexes);const TempFile good(apk);
     const auto expected=serial(engine,apk);CHECK(expected.status==DMG_OK);every_mode({&good},expected,SIZE_MAX);
     {Mode mode(4,SIZE_MAX,2);CHECK(open_fds(engine,{&good}).status==DMG_OUT_OF_MEMORY);CHECK(engine.idle());}
     const auto pair=[&]{Mode mode(1);return open_fds(engine,{&good,&good},dexes.size());}();
@@ -277,13 +297,106 @@ void descriptors(const std::vector<Bytes>& dexes){
     every_mode({&good,&good},pair,dexes.size());
 
     auto broken=dexes;broken[7][32]^=1;broken[4][0]^=1;
-    const auto bad_apk=stored_apk(broken);const TempFile bad(bad_apk);
+    const auto bad_apk=make_apk(broken);const TempFile bad(bad_apk);
     const auto error=serial(engine,bad_apk);CHECK(error.status!=DMG_OK&&error.message.starts_with("DEX entry "+entry_name(4)+": "));
     every_mode({&bad},error,SIZE_MAX);every_mode({&good,&bad},error,dexes.size());
 }
 
+// The APK is hashed by the extracting threads unless the caller expects a digest, which is compared first.
+void descriptor_digest(const std::vector<Bytes>& dexes){
+    const auto apk=make_apk(dexes);const TempFile good(apk);const auto digest=sha256<std::string>(apk);const std::string wrong(64,'0');
+    uint64_t low=0,high=0;Outcome expected;
+    {Engine engine;Mode mode(1);expected=open_fds(engine,{&good});CHECK(expected.status==DMG_OK&&expected.identity.find(digest)!=std::string::npos);high=engine.stats().peak_owned_bytes;}
+    auto damaged=apk;damaged[30+entry_name(0).size()+40]^=1;auto cut=apk;cut.resize(cut.size()-1);
+    const TempFile bad_crc(damaged),truncated(cut);
+    Engine engine;const auto mismatch=[&]{Mode mode(1);return open_fds(engine,{&good},SIZE_MAX,wrong.c_str());}();CHECK(mismatch.status==DMG_SOURCE_MISMATCH);
+    for(size_t threads:{size_t(0),size_t(1),size_t(2),SIZE_MAX}){
+        Mode mode(4,threads);
+        for(int repeat=0;repeat<10;++repeat)for(const char* given:{static_cast<const char*>(nullptr),digest.c_str()})CHECK(matches(open_fds(engine,{&good},SIZE_MAX,given),expected));
+        CHECK(matches(open_fds(engine,{&good},SIZE_MAX,wrong.c_str()),mismatch));CHECK(engine.idle());
+    }
+    for(const auto* file:{&bad_crc,&truncated}){
+        const auto own=sha256<std::string>(file==&bad_crc?damaged:cut);
+        const auto error=[&]{Mode mode(1);return open_fds(engine,{file});}();CHECK(error.status==DMG_CORRUPT_INPUT);
+        for(size_t threads:{size_t(0),size_t(1),size_t(2),SIZE_MAX}){
+            Mode mode(4,threads);
+            for(int repeat=0;repeat<10;++repeat)for(const char* given:{static_cast<const char*>(nullptr),own.c_str()})CHECK(matches(open_fds(engine,{file},SIZE_MAX,given),error));
+            CHECK(matches(open_fds(engine,{file},SIZE_MAX,digest.c_str()),mismatch));CHECK(engine.idle());
+        }
+    }
+    low=high/4;
+    while(low+1<high){
+        const auto middle=low+(high-low)/2;Engine limited(middle);Mode mode(1);const auto got=open_fds(limited,{&good});
+        CHECK(got.status==DMG_OK||got.status==DMG_BUDGET_EXCEEDED);(got.status==DMG_OK?high:low)=middle;
+    }
+    for(int repeat=0;repeat<20;++repeat){
+        {Engine limited(high);Mode mode(4);CHECK(matches(open_fds(limited,{&good}),expected));CHECK(limited.idle());}
+        {Engine limited(high*3/4);Mode mode(4);const auto got=open_fds(limited,{&good});CHECK(got==expected||got.status==DMG_BUDGET_EXCEEDED);CHECK(limited.idle());}
+    }
+    const auto small_apk=make_apk({dexes.begin(),dexes.begin()+3});const TempFile small(small_apk);const auto want=open_fds(engine,{&small});CHECK(want.status==DMG_OK);
+    const auto allowed=[&](const Outcome& got){return got==want||got.status==DMG_OUT_OF_MEMORY||got.status==DMG_BUDGET_EXCEEDED;};
+    int64_t count=0;
+    for(bool injected=true;injected;++count){
+        CHECK(count<100000);Mode mode(4,0);const auto got=open_fds(engine,{&small},SIZE_MAX,nullptr,count,&injected);
+        CHECK(allowed(got)&&(injected||got==want));CHECK(engine.idle());
+    }
+    CHECK(count>3);
+    for(int64_t i=0;i<count;++i){Mode mode(4);CHECK(allowed(open_fds(engine,{&small},SIZE_MAX,nullptr,i)));CHECK(engine.idle());}
+    CHECK(open_fds(engine,{&small})==want);
+    // Extracting and parsing each use at most one thread per DEX, the caller included; the hash adds none.
+    for(size_t n:{size_t(1),size_t(2),size_t(3),size_t(4),size_t(5)}){
+        const auto bytes=make_apk({dexes.begin(),dexes.begin()+std::ptrdiff_t(n)});const TempFile file(bytes);const auto own=sha256<std::string>(bytes);
+        const auto serial_open=[&]{Mode mode(1);test_prepare_threads_started=0;return open_fds(engine,{&file});}();CHECK(serial_open.status==DMG_OK&&test_prepare_threads_started==0);
+        for(const char* given:{static_cast<const char*>(nullptr),own.c_str()}){
+            Mode mode(4);test_prepare_threads_started=0;CHECK(matches(open_fds(engine,{&file},SIZE_MAX,given),serial_open));
+            CHECK(test_prepare_threads_started==2*(std::min(n,size_t(4))-1));CHECK(engine.idle());
+        }
+    }
+    std::printf("descriptor minimum=%llu allocation points=%lld\n",static_cast<unsigned long long>(high),static_cast<long long>(count));
+}
+
+// Inputs of one call are independent: each may name a digest, sit inside a larger file or hold no DEX.
+void descriptor_inputs(const std::vector<Bytes>& dexes){
+    struct Input {const TempFile* file;uint64_t offset,length;const char* digest;bool no_dex=false;};
+    struct Seen {dmg_status status=DMG_OK;std::string text;bool operator==(const Seen&)const=default;};
+    Engine engine;
+    const auto open_inputs=[&](const std::vector<Input>& inputs){
+        const char* const slots[]={"base","split","assets"};CHECK(inputs.size()<=3);std::vector<dmg_apk_fd_spec_v1> specs;
+        for(size_t i=0;i<inputs.size();++i)specs.push_back({sizeof(dmg_apk_fd_spec_v1),DMG_ABI_VERSION,inputs[i].file->file,inputs[i].no_dex?1u:0u,inputs[i].offset,inputs[i].length,slots[i],slots[i],inputs[i].digest});
+        dmg_apk_fd_options_v1 options{sizeof(options),DMG_ABI_VERSION,"parallel",1,64,16u<<20,32u<<20,16u<<20,64u<<20,1000,0,1u<<20,1u<<20};
+        dmg_snapshot* snapshot=nullptr;dmg_error error{};Seen seen;
+        seen.status=dmg_snapshot_open_apk_fds_v1(engine.p,specs.data(),uint32_t(specs.size()),&options,&snapshot,&error);
+        if(seen.status!=DMG_OK){CHECK(!snapshot);seen.text=std::to_string(error.offset)+" "+error.message;return seen;}
+        dmg_snapshot_overview overview{};CHECK(dmg_snapshot_get_overview(snapshot,&overview)==DMG_OK&&overview.input_count==inputs.size());seen.text=overview.snapshot_id;
+        dmg_input_info info{};
+        for(uint32_t i=0;i<inputs.size();++i){CHECK(dmg_snapshot_get_input_info(snapshot,i,&info)==DMG_OK&&(info.expected_digest_verified!=0)==(inputs[i].digest!=nullptr));seen.text+='|';seen.text+=info.source_sha256;seen.text+='|';seen.text+=info.content_id;seen.text+='|'+std::to_string(info.source_count);}
+        dmg_source_info source{};
+        for(uint32_t i=0;dmg_snapshot_get_source_info(snapshot,i,&source)==DMG_OK;++i){seen.text+='|';seen.text+=source.dex.occurrence_id;seen.text+='|';seen.text+=source.archive_sha256;}
+        dmg_snapshot_release(snapshot);return seen;
+    };
+    const auto every_mode=[&](const std::vector<Input>& inputs,dmg_status status){
+        const auto expected=[&]{Mode mode(1);return open_inputs(inputs);}();CHECK(expected.status==status);
+        for(int repeat=0;repeat<5;++repeat)for(size_t threads:{size_t(0),size_t(1),SIZE_MAX}){Mode mode(4,threads);CHECK(open_inputs(inputs)==expected);CHECK(engine.idle());}
+        return expected;
+    };
+    const auto whole=[](const TempFile& file,const char* digest=nullptr,bool no_dex=false){return Input{&file,0,file.size,digest,no_dex};};
+    const auto stored=make_apk({dexes.begin(),dexes.begin()+4}),packed=make_apk({dexes.begin(),dexes.begin()+4},true),none=make_apk({});
+    const TempFile stored_file(stored),packed_file(packed),none_file(none);const std::string wrong(64,'0');
+    const auto stored_digest=sha256<std::string>(stored),packed_digest=sha256<std::string>(packed),none_digest=sha256<std::string>(none);
+    const auto expected=every_mode({whole(stored_file),whole(packed_file),whole(none_file,nullptr,true)},DMG_OK);
+    for(const auto& digest:{stored_digest,packed_digest,none_digest})CHECK(expected.text.find(digest)!=std::string::npos);
+    for(unsigned given=1;given<8;++given)CHECK(every_mode({whole(stored_file,given&1?stored_digest.c_str():nullptr),whole(packed_file,given&2?packed_digest.c_str():nullptr),whole(none_file,given&4?none_digest.c_str():nullptr,true)},DMG_OK)==expected);
+    Bytes inside(123,0xa5);inside.insert(inside.end(),packed.begin(),packed.end());inside.insert(inside.end(),77,0x5a);const TempFile inside_file(inside);
+    CHECK(every_mode({whole(stored_file),{&inside_file,123,packed.size(),nullptr},whole(none_file,nullptr,true)},DMG_OK)==expected);
+    // The first bad input decides, whether its digest or its contents are wrong.
+    auto damaged=packed;damaged[30+entry_name(0).size()+20]^=0xff;const TempFile bad(damaged);
+    every_mode({whole(stored_file,wrong.c_str()),whole(bad)},DMG_SOURCE_MISMATCH);
+    every_mode({whole(bad),whole(stored_file,wrong.c_str())},DMG_CORRUPT_INPUT);
+    every_mode({whole(stored_file),whole(none_file)},DMG_CORRUPT_INPUT);
+}
+
 void concurrent_opens(const std::vector<Bytes>& dexes){
-    const auto apk=stored_apk(dexes);Engine engine;const auto expected=serial(engine,apk);
+    const auto apk=make_apk(dexes);Engine engine;const auto expected=serial(engine,apk);
     Mode mode(4);std::vector<std::thread> threads;std::atomic<int> wrong{0};
     for(int i=0;i<4;++i)threads.emplace_back([&]{for(int n=0;n<10;++n)if(!(open(engine,apk)==expected))++wrong;});
     for(auto& thread:threads)thread.join();
@@ -318,7 +431,7 @@ std::string run_batch(dmg_snapshot* snapshot,const std::vector<dmg_query*>& quer
     dmg_multi_batch_release_v1(batch);return out;
 }
 void fused_queries(const std::vector<Bytes>& dexes){
-    Engine engine;const auto apk=stored_apk(dexes);
+    Engine engine;const auto apk=make_apk(dexes);
     dmg_source_spec input{sizeof(dmg_source_spec),DMG_ABI_VERSION,DMG_INPUT_APK,0,apk.data(),apk.size(),"base","base",nullptr};
     dmg_source_set_options options{sizeof(dmg_source_set_options),DMG_ABI_VERSION,"parallel",1,64,64u<<20};
     dmg_snapshot* snapshot=nullptr;dmg_error error{};CHECK(dmg_snapshot_open_sources(engine.p,&input,1,&options,&snapshot,&error)==DMG_OK);
@@ -354,6 +467,6 @@ void fused_queries(const std::vector<Bytes>& dexes){
 int main(int argc,char** argv){
     CHECK(argc>=5);--argc;  // The last file is large enough for parsing to set the memory peak.
     std::vector<Bytes> dexes;for(int i=0;i<12;++i)dexes.push_back(load(argv[1+i%(argc-1)]));
-    same_result(dexes);first_error(dexes);budget(dexes);budget(std::vector<Bytes>(12,load(argv[argc])));allocation_failures(dexes);descriptors(dexes);concurrent_opens(dexes);fused_queries(dexes);
+    same_result(dexes);first_error(dexes);budget(dexes);budget(std::vector<Bytes>(12,load(argv[argc])));allocation_failures(dexes);descriptors(dexes);descriptor_digest(dexes);descriptor_inputs(dexes);concurrent_opens(dexes);fused_queries(dexes);
     std::printf("parallel open OK, idle engine=%llu\n",static_cast<unsigned long long>(Engine().base));
 }

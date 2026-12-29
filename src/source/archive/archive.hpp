@@ -48,6 +48,12 @@ struct Selection {
     bool (*include)(void*, std::string_view, uint32_t) noexcept = nullptr;
     void* context = nullptr;
 };
+// One task of the caller that may share the extracting threads. It runs at most once, and not
+// at all when entries are extracted one by one, so the caller has to check.
+struct Beside {
+    void (*run)(void*) noexcept = nullptr;
+    void* context = nullptr;
+};
 struct Entry {
     uint32_t index = 0;
     std::pmr::string name;
@@ -62,5 +68,5 @@ struct Entry {
 // entries own their bytes; memory must outlive every returned PMR container.
 // No result is returned after an incomplete extraction or failed final CRC.
 std::pmr::vector<Entry> read(std::span<const uint8_t> input, const Limits& limits,
-    std::pmr::memory_resource* memory, Cancel cancel = {}, Selection selection = {});
+    std::pmr::memory_resource* memory, Cancel cancel = {}, Selection selection = {}, Beside beside = {});
 }

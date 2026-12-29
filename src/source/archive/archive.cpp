@@ -411,7 +411,7 @@ struct Progress {
 // has the memory of the other threads back when it retries.
 Progress extract_ahead(const Context& shared, const mz_zip_archive& zip, const Directory& directory,
     const std::pmr::vector<Record>& records, const Limits& limits, const Selection& selection,
-    std::pmr::vector<Entry>& result) noexcept {
+    const Beside& beside, std::pmr::vector<Entry>& result) noexcept {
     Progress done;
     try {
         std::pmr::vector<Item> items(shared.memory);
@@ -435,13 +435,16 @@ Progress extract_ahead(const Context& shared, const mz_zip_archive& zip, const D
         ready.reserve(items.size());
         for (size_t i = 0; i < items.size(); ++i) ready.emplace_back(shared.memory);
         // miniz keeps its error state and callbacks in mz_zip_archive; the directory behind it is only read.
-        const auto first = run_ordered(items.size(), limits.workers, [&](size_t i) {
+        const size_t lead = beside.run ? 1 : 0; // Cannot fail, so it never is the first failure.
+        const auto first = run_ordered(lead+items.size(), std::min(limits.workers, items.size()), [&](size_t task) {
+            if (task < lead) return beside.run(beside.context);
+            const size_t i = task-lead;
             Context context{shared.input, shared.memory, shared.cancel};
             auto view = zip;
             view.m_pAlloc_opaque = &context; view.m_pIO_opaque = &context;
             std::pmr::vector<uint8_t> chunk(limits.chunk_bytes, shared.memory);
             ready[i] = extract(context, view, limits, items[i], chunk);
-        }).index;
+        }).index-lead;
         for (size_t i = first; i < ready.size(); ++i) Entry(std::move(ready[i]));
         for (size_t i = 0; i < first; ++i) {
             result.push_back(std::move(ready[i]));
@@ -454,7 +457,7 @@ Progress extract_ahead(const Context& shared, const mz_zip_archive& zip, const D
 }
 
 std::pmr::vector<Entry> read(std::span<const uint8_t> input, const Limits& limits,
-    std::pmr::memory_resource* memory, Cancel cancel, Selection selection) {
+    std::pmr::memory_resource* memory, Cancel cancel, Selection selection, Beside beside) {
     if (!memory || limits.chunk_bytes == 0 || limits.chunk_bytes > 65536)
         throw Error(Status::internal_error, 0, "invalid archive memory resource or chunk configuration");
     Context context{input, memory, cancel};
@@ -472,7 +475,7 @@ std::pmr::vector<Entry> read(std::span<const uint8_t> input, const Limits& limit
             throw Error(Status::corrupt_input, directory.offset, "backend directory disagrees with bounded preflight");
         std::pmr::vector<Entry> result(memory);
         Progress done;
-        if (limits.workers > 1) done = extract_ahead(context, zip, directory, records, limits, selection, result);
+        if (limits.workers > 1) done = extract_ahead(context, zip, directory, records, limits, selection, beside, result);
         std::pmr::vector<uint8_t> chunk(memory);
         chunk.resize(limits.chunk_bytes);
         for (; done.record < records.size(); ++done.record) {

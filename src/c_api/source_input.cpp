@@ -12,13 +12,17 @@
 #include "source/ordered_work.hpp"
 #include "format/dex041/container.hpp"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <charconv>
+#include <cstddef>
 #include <exception>
 #include <limits>
+#include <memory_resource>
+#include <span>
 #include <thread>
 #ifdef DMG_TEST_PREPARE_FAULTS
-namespace dexmeguviz::runtime { std::atomic<size_t> test_prepare_workers{0},test_prepare_thread_limit{SIZE_MAX},test_prepare_fault_entry{SIZE_MAX};std::atomic<bool> test_prepare_fault_budget{false}; }
+namespace dexmeguviz::runtime { std::atomic<size_t> test_prepare_workers{0},test_prepare_thread_limit{SIZE_MAX},test_prepare_fault_entry{SIZE_MAX},test_prepare_threads_started{0};std::atomic<bool> test_prepare_fault_budget{false}; }
 #endif
 #ifdef DMG_TEST_APK_FD_READ_BARRIER
 #include <atomic>
@@ -129,6 +133,15 @@ void append_entries(Dataset& dataset,InputRecord& input,uint32_t input_index,std
     }
     for(;done<entries.size();++done){const auto source=make(entries[done]);run(*source);append(source);}
 }
+// Hashes into storage the caller reserved; the text passes through the stack, so nothing can fail.
+struct ArchiveHash {
+    std::span<const uint8_t> bytes;std::pmr::string& digest;bool done=false;
+    void run()noexcept{
+        alignas(std::max_align_t) std::array<std::byte,512> space;std::pmr::monotonic_buffer_resource local(space.data(),space.size(),std::pmr::null_memory_resource());
+        digest.assign(sha256<std::pmr::string>(bytes,&local));done=true;
+    }
+    static void call(void* self)noexcept{static_cast<ArchiveHash*>(self)->run();}
+};
 void validate(const std::shared_ptr<EngineState>& e,const dmg_open_options* o,uint64_t length){
     if(!o||o->struct_size!=sizeof(*o)||o->abi_version!=DMG_ABI_VERSION)throw Stop{DMG_INVALID_ARGUMENT};admit(e);
     const uint64_t limit=o->max_source_bytes?o->max_source_bytes:e->max_source_bytes;
@@ -308,15 +321,20 @@ dmg_status dmg_snapshot_open_apk_fds_v1(dmg_engine* engine,const dmg_apk_fd_spec
             read_fd_bytes(owned,spec.fd,spec.offset,spec.length,true);
             dataset->inputs.emplace_back(&e->source_resource);auto& input=dataset->inputs.back();
             input.slot=bounded(spec.slot_key);input.role=bounded(spec.role,"source");input.allow_no_dex=spec.allow_no_dex!=0;
-            input.bytes=owned.size();input.digest=sha256<std::pmr::string>(owned,&e->source_resource);
-            if(spec.expected_sha256&&bounded(spec.expected_sha256)!=input.digest)throw Stop{DMG_SOURCE_MISMATCH};
+            input.bytes=owned.size();input.digest.reserve(64);
+            ArchiveHash hash{owned,input.digest};
+            if(spec.expected_sha256){hash.run();if(bounded(spec.expected_sha256)!=input.digest)throw Stop{DMG_SOURCE_MISMATCH};}
             input.expected_verified=spec.expected_sha256!=nullptr;input.format=DMG_INPUT_APK;
-            input.content="sha256:apk:v1:";number(input.content,input.bytes);input.content+=':';input.content+=input.digest;
+            input.content="sha256:apk:v1:";number(input.content,input.bytes);input.content+=':';input.content.reserve(input.content.size()+64);
             archive::Limits limits;limits.workers=ordered_workers();limits.max_archive_bytes=options->max_archive_bytes;
             limits.max_entry_output_bytes=std::min(options->max_dex_bytes,e->max_source_bytes);
             limits.max_total_output_bytes=options->max_total_dex_bytes-dex_bytes;limits.max_entries=options->max_entries;
             limits.max_central_directory_bytes=options->max_central_directory_bytes;limits.max_total_name_bytes=options->max_total_name_bytes;
-            Selection selection;auto entries=archive::read(owned,limits,&e->source_resource,{}, {select_dex,&selection});
+            // Without an expected digest nothing waits for the hash, so it shares the extracting threads.
+            archive::Beside beside;if(!hash.done)beside={ArchiveHash::call,&hash};
+            Selection selection;auto entries=archive::read(owned,limits,&e->source_resource,{}, {select_dex,&selection},beside);
+            if(!hash.done)hash.run();
+            input.content+=input.digest;
             {std::pmr::vector<uint8_t> released(&e->source_resource);owned.swap(released);}
             if(selection.invalid)throw ReadError(ReadCode::corrupt,0,"noncanonical classesN.dex entry");
             if(entries.empty()&&!input.allow_no_dex)throw ReadError(ReadCode::corrupt,0,"APK code source contains no canonical DEX entries");

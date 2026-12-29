@@ -17,7 +17,7 @@
 #include <thread>
 #ifdef DMG_TEST_PREPARE_FAULTS
 #include <system_error>
-namespace dexmeguviz::runtime { extern std::atomic<size_t> test_prepare_workers, test_prepare_thread_limit; }
+namespace dexmeguviz::runtime { extern std::atomic<size_t> test_prepare_workers, test_prepare_thread_limit, test_prepare_threads_started; }
 #endif
 
 namespace dexmeguviz {
@@ -32,7 +32,7 @@ struct FirstFailure {
     size_t index;
     std::exception_ptr error;
 };
-// Runs work(0..count-1) on up to `workers` threads including the caller; all of them have
+// Runs work(0..count-1) on up to min(workers, count) threads including the caller; all of them have
 // ended on return. Indices are claimed in order, so everything before the returned index
 // has finished. The index is `count` when nothing failed.
 template <class Work>
@@ -49,7 +49,8 @@ FirstFailure run_ordered(size_t count, size_t workers, const Work& work) {
             }
     };
     std::array<std::thread, max_ordered_workers - 1> threads;
-    const size_t extra = std::min(workers ? workers - 1 : 0, threads.size());
+    const size_t useful = std::min(workers, count);
+    const size_t extra = std::min(useful ? useful - 1 : 0, threads.size());
     // Threads that cannot be started only leave more work to the others.
     try {
         for (size_t i = 0; i < extra; ++i) {
@@ -57,6 +58,9 @@ FirstFailure run_ordered(size_t count, size_t workers, const Work& work) {
             if (i >= runtime::test_prepare_thread_limit) throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
 #endif
             threads[i] = std::thread(loop);
+#ifdef DMG_TEST_PREPARE_FAULTS
+            ++runtime::test_prepare_threads_started;
+#endif
         }
     } catch (...) {}
     loop();
