@@ -1,6 +1,6 @@
 # JNI 方法计划流式会话草案
 
-`NativeEngine.openMethodStream(queries, maxSourceBytes, maxOwnedBytes)` 在一个核心 Engine 中编译 1–64 条 method-v1 JSON 查询，之后 `MethodStream.openRawDex(bytes, slot)` 按需打开来源，`queryMethods(snapshot, index)` 重用指定计划；调用方可逐份关闭 Snapshot，无须将全部 DEX 同时驻留。Session、Snapshot 均须显式关闭，Session 关闭不强制关闭已打开的 Snapshot；这些 Snapshot 仍可使用原 `queryMethods(byte[])`，但无法再通过已关闭会话调用已释放的计划。
+`NativeEngine.openMethodStream(queries, maxSourceBytes, maxOwnedBytes)` 在一个核心 Engine 中编译 1–128 条 method-v1 JSON 查询，之后 `MethodStream.openRawDex(bytes, slot)` 按需打开来源，`queryMethods(snapshot, index)` 重用指定计划；调用方可逐份关闭 Snapshot，无须将全部 DEX 同时驻留。Session、Snapshot 均须显式关闭，Session 关闭不强制关闭已打开的 Snapshot；这些 Snapshot 仍可使用原 `queryMethods(byte[])`，但无法再通过已关闭会话调用已释放的计划。
 
 只接受 direct method-v1、不接受显式 scope 或其他 profile；结果与既有方法桥相同，始终表示不完整来源范围。所有步骤同步且不可取消，最多16个活动/正在创建会话，Snapshot 仍占原有64个全局槽位。`maxSourceBytes` 是单 DEX 来源上限（最多 `Integer.MAX_VALUE`），`maxOwnedBytes` 为该 Engine 的核心记账上限，不覆盖 Java 数组、VM 内存或进程 RSS。调用方须在 `openMethodStream` 预编译返回前保持 `queries` 及其每个 JSON 字节数组不变，打开快照时须在调用返回前保持 DEX 字节数组不变。计划和所有同时打开的快照共享该预算，低预算下的失败与单独 Engine 的内存阈值无需一致。
 

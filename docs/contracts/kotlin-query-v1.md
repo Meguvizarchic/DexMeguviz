@@ -14,7 +14,7 @@
 
 `QuerySummary` 分别保存 execution status、coverage、decision 和 reason，不按行数推断存在或唯一；它是调用者提供的数据对象，不验证这些字段的组合是否来自真实结果。`SourceIdentity` 不验证调用者提供的字符串或运行时加载器绑定。当前 maxResults 限于 1–100,000，maxWork 限于正的 Kotlin Long 子集。
 
-Kotlin 标准库目标版本为 2.4.21，由宿主提供；模块只用 compileOnly，不把标准库嵌入 AAR，也不作为生产 runtime 传递依赖。隔离构建在 Gradle 9.8.2 和 AGP 9.4.1 上验证。JVM 宿主类路径验证不代表 Android D8/R8、装载或设备执行已验证；JNI 的主机测试范围另见 `jni-method-query-v1.md`。
+Kotlin 标准库目标版本为 2.5.0，由宿主提供；模块只用 compileOnly，不把标准库嵌入 AAR，也不作为生产 runtime 传递依赖。隔离构建在 Gradle 9.9.4 和 AGP 9.5.3 上验证。JVM 宿主类路径验证不代表 Android D8/R8、装载或设备执行已验证；JNI 的主机测试范围另见 `jni-method-query-v1.md`。
 
 
 

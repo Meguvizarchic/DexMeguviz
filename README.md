@@ -38,6 +38,17 @@ cmake --build build-local --config Release --target dexmeguviz
 
 通过构建生成的 `dexmeguviz` 可执行文件运行 `inspect app.apk --json` 查看输入与 DEX 结构摘要。桌面 SQL、持久化缓存及其他可选工具的开启方式见 [源码接入指南](docs/getting-started.md)。
 
+## 高效使用
+
+完整说明、Java 示例和真机数据见[高效使用指南](docs/performance-guide.md)，源码 1.2.3 的变化见[版本说明](docs/release-notes-1.2.3.md)。
+
+- **选对入口**：只要候选方法用 `NativeApkFastQuery`；几十条规则查整个 APK，用 `AndroidApkSources` 打开一次再配 `MethodBatchQuery`；逐 DEX 处理或内存紧张用 `ParallelDexQuery`。
+- **规则一起查**：`MethodBatchQuery` 每批最多 32 条，普通方法规则会自动共享解码；从 1.2.3 起按 DEX 多线程执行。
+- **快照只打开一次**：所有批次和后续检查共用，不要每条规则重新打开 APK。
+- **`ParallelDexQuery` 一次给全规则**：1.2.3 起最多 128 条，1.2.0 为 64 条；每多分一轮就要重新解压、解析全部 DEX。
+- **特殊规则单独成批**：带排序、注解、显式范围等条件的规则会让整批失去融合。
+- **在前台的非主线程运行，并按 APK 身份缓存业务结果**：后台进程可能只能使用部分核心。
+
 ## 文档与接入工具
 
 - [AI 接入与迁移技能](.agents/skills/dexmeguviz/SKILL.md)：包含工程盘点、模块选型、Java/Kotlin/C ABI 迁移示例及排障指引

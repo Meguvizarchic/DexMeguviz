@@ -212,7 +212,7 @@ static jobjectArray query_caller_field_relation(JNIEnv* env,jlong token,jbyteArr
         auto extra=env->NewByteArray(static_cast<jsize>(w.data.size()));if(!extra||env->ExceptionCheck()){if(!env->ExceptionCheck())native_failure(env,DMG_OUT_OF_MEMORY);return nullptr;}
         if(!w.data.empty())env->SetByteArrayRegion(extra,0,static_cast<jsize>(w.data.size()),reinterpret_cast<const jbyte*>(w.data.data()));if(env->ExceptionCheck())return nullptr;
         auto bytesClass=env->FindClass("[B");if(!bytesClass||env->ExceptionCheck())return nullptr;auto both=env->NewObjectArray(2,bytesClass,nullptr);if(!both||env->ExceptionCheck()){if(!env->ExceptionCheck())native_failure(env,DMG_OUT_OF_MEMORY);return nullptr;}
-        env->SetObjectArrayElement(both,0,base);env->SetObjectArrayElement(both,1,extra);return env->ExceptionCheck()?nullptr:both;
+        env->SetObjectArrayElement(both,0,base);if(env->ExceptionCheck())return nullptr;env->SetObjectArrayElement(both,1,extra);return env->ExceptionCheck()?nullptr:both;
     }catch(const GraphError& e){native_failure(env,e.status);}catch(const std::bad_alloc&){native_failure(env,DMG_OUT_OF_MEMORY);}catch(...){native_failure(env,DMG_INTERNAL_ERROR);}return nullptr;
 }
 extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_jichuo1_dexmeguviz_NativeEngine_nativeQueryCallerFieldRelationGraph(JNIEnv* env,jclass,jlong token,jbyteArray input,jboolean source_set) noexcept {

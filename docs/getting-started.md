@@ -1,5 +1,7 @@
 # 从源码使用 DexMeguviz
 
+不确定该用哪个查询入口、每批放多少规则、预算给多少时，先看[高效使用指南](performance-guide.md)。
+
 本指南介绍如何从源码构建并接入 DexMeguviz 桌面工具与 Android 库。
 
 ## 桌面构建

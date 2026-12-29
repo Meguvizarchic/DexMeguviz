@@ -8,11 +8,15 @@
 
 #include "source/archive/archive.hpp"
 #include <algorithm>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <mutex>
+#include <span>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace ar = dexmeguviz::archive;
@@ -33,7 +37,9 @@ public:
     size_t attempts = 0, fail_at = static_cast<size_t>(-1);
     std::map<void*, std::pair<size_t,size_t>> blocks;
 private:
+    std::mutex mutex;
     void* do_allocate(size_t size, size_t align) override {
+        std::lock_guard lock(mutex);
         const auto attempt = attempts++;
         if (attempt == fail_at || size > limit-live) throw std::bad_alloc();
         void* pointer = std::pmr::new_delete_resource()->allocate(size, align);
@@ -42,6 +48,7 @@ private:
         return pointer;
     }
     void do_deallocate(void* pointer, size_t size, size_t align) override {
+        std::lock_guard lock(mutex);
         const auto found = blocks.find(pointer);
         if (found == blocks.end() || found->second != std::pair{size, align}) std::terminate();
         blocks.erase(found); live -= size;
@@ -56,10 +63,27 @@ void fails(ar::Status expected, Function action) {
     catch (const ar::Error& error) { failed = true; check(error.status == expected, "unexpected archive failure status"); }
     check(failed, "expected archive failure was accepted");
 }
-struct Cancellation { size_t calls = 0; size_t cancel_at = 0; };
+struct Cancellation { std::atomic<size_t> calls = 0; size_t cancel_at = 0; };
 bool cancel(void* raw) noexcept {
     auto& value = *static_cast<Cancellation*>(raw);
     return value.calls++ >= value.cancel_at;
+}
+// Everything a caller can observe, as text.
+std::string outcome(std::span<const uint8_t> bytes, size_t workers, Tracker& memory, ar::Limits limits = {}, ar::Cancel stop = {}) {
+    limits.workers = workers;
+    std::string text;
+    try {
+        const auto entries = ar::read(bytes, limits, &memory, stop);
+        for (const auto& entry : entries) {
+            text += std::to_string(entry.index) + '|' + std::string(entry.name) + '|' + std::to_string(entry.crc32) + '|' +
+                std::to_string(entry.crc_verified) + std::to_string(entry.header_consistency_verified) + std::to_string(entry.zip64) + '|';
+            text.append(entry.bytes.begin(), entry.bytes.end());
+        }
+    } catch (const ar::Error& error) {
+        text = "error " + std::to_string(static_cast<int>(error.status)) + ' ' + std::to_string(error.offset) + ' ' + error.message;
+    }
+    check(memory.live == 0 && memory.blocks.empty(), "extraction leaked");
+    return text;
 }
 bool only_dex(void*, std::string_view name, uint32_t) noexcept {
     return name == "classes.dex" || name == "classes2.dex";
@@ -175,6 +199,49 @@ int main(int argc, char** argv) {
             Cancellation state{0, at};
             fails(ar::Status::cancelled, [&] { (void)ar::read(many, {}, &memory, {cancel, &state}); });
             check(memory.live == 0 && memory.blocks.empty(), "cancelled extraction leaked");
+        }
+        // Extraction on several threads gives the same entries and the same first error.
+        const auto same = [](std::span<const uint8_t> bytes, const ar::Limits& limits = {}) {
+            Tracker one, two, four;
+            const auto expected = outcome(bytes, 1, one, limits);
+            check(outcome(bytes, 2, two, limits) == expected && outcome(bytes, 4, four, limits) == expected, "threads changed the outcome");
+        };
+        size_t files = 0;
+        for (const auto& file : std::filesystem::directory_iterator(root)) {
+            const auto type = file.path().extension();
+            if (type != ".apk" && type != ".zip") continue;
+            const auto bytes = load(file.path()); ++files;
+            same(bytes);
+            for (size_t quota = 0; quota < 4; ++quota) { ar::Limits limits; limits.max_total_output_bytes = dex.size()*quota; same(bytes, limits); }
+        }
+        check(files > 20, "archive fixtures missing");
+        for (const auto* fixture : {"many.apk", "multidex.apk"}) {
+            auto bytes = load(root / fixture);
+            for (size_t at = 0; at < bytes.size(); at += 1+bytes.size()/200) {
+                const auto old = bytes[at];
+                bytes[at] = static_cast<uint8_t>(old ^ (1u << (at%8))); same(bytes);
+                bytes[at] = old;
+            }
+        }
+        {
+            Tracker baseline, count;
+            const auto expected = outcome(many, 1, baseline);
+            check(outcome(many, 4, count) == expected, "parallel baseline differs");
+            for (int repeat = 0; repeat < 50; ++repeat) {
+                Tracker memory; memory.limit = baseline.peak;
+                check(outcome(many, 4, memory) == expected, "threads need more memory than the serial loop");
+            }
+            const auto stopped = [&](const std::string& got, ar::Status status) {
+                return got == expected || got.starts_with("error " + std::to_string(static_cast<int>(status)) + ' ');
+            };
+            for (size_t fail = 0; fail < count.attempts; ++fail) {
+                Tracker memory; memory.fail_at = fail;
+                check(stopped(outcome(many, 4, memory), ar::Status::budget_exceeded), "allocation failure misreported");
+            }
+            for (size_t at = 0; at < checkpoints; ++at) {
+                Tracker memory; Cancellation state{0, at};
+                check(outcome(many, 4, memory, {}, {cancel, &state}).starts_with("error " + std::to_string(static_cast<int>(ar::Status::cancelled)) + ' '), "cancellation misreported");
+            }
         }
         std::cout << "archive checks=" << checks << " allocation_fault_points=" << success_allocations
                   << " cancellation_points=" << checkpoints << "\n";

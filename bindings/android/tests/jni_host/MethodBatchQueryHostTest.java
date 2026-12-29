@@ -31,11 +31,14 @@ public final class MethodBatchQueryHostTest {
   MethodBatchQuery.Result saved;var set=NativeEngine.openRawDexSet(new byte[][]{dex,dex},new String[]{"a","b"});
   try{
    byte[][] rules={body,body,empty};var off=MethodBatchQuery.execute(set,rules,0,0);saved=MethodBatchQuery.execute(set,rules,1<<20,1000000);
-   check(saved.size()==3&&saved.profile.cacheHits>0,"real shared facts");check(off.profile.cacheHits==0,"disabled cache");
+   final long methods;try(var single=NativeEngine.openRawDex(dex,"count")){methods=2L*single.info().methodDefCount;}
+   check(saved.size()==3&&saved.profile.physicalCollects>0&&saved.profile.physicalCollects<=methods,"one shared decode per method");check(off.profile.cacheHits==0,"disabled cache");
    for(int i=0;i<rules.length;i++){var scalar=set.queryMethods(rules[i]);equal(scalar,saved.get(i));equal(scalar,off.get(i));}
    check(saved.get(0).candidateCount()==2&&saved.get(0).candidate(0).sourceIndex!=saved.get(0).candidate(1).sourceIndex,"source occurrences");
    byte[] ordered=bytes("{\"schema_version\":1,\"relation\":\"method_defs\",\"intent\":\"top_n\",\"max_results\":1,\"order_by\":[{\"field\":\"name\",\"direction\":\"asc\"}]}");
    equal(set.queryMethods(ordered),MethodBatchQuery.execute(set,new byte[][]{ordered},0,0).get(0));
+   byte[][] fallback={body,body,ordered};var cached=MethodBatchQuery.execute(set,fallback,1<<20,1000000);check(cached.profile.cacheHits>0,"ordered rule falls back to shared facts cache");
+   for(int i=0;i<fallback.length;i++)equal(set.queryMethods(fallback[i]),cached.get(i));
    var limited=MethodBatchQuery.execute(set,new byte[][]{limit},0,0);check(limited.get(0).executionStatus==4&&limited.get(0).reason==4&&limited.get(0).coverage==1,"per-rule result limit preserved");
    byte[] tooLittleWork=bytes("{\"schema_version\":1,\"relation\":\"method_defs\",\"max_work\":1}");failure(4,1,()->MethodBatchQuery.execute(set,new byte[][]{body,tooLittleWork},0,0));
    byte[] v25=bytes("{\"schema_version\":1,\"relation\":\"class_defs\",\"required_capabilities\":[\"class_annotation_static\",\"class_annotation_string_static\"],\"where\":{\"annotation\":{\"type\":\"Lfixture/Complex;\",\"element\":{\"name\":\"str\",\"string\":\"x\"}}}}");failure(3,1,()->MethodBatchQuery.execute(set,new byte[][]{body,v25},0,0));

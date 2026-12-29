@@ -14,7 +14,7 @@
 
 - [DEX 操作码序列构建](https://github.com/LuckyPray/DexKit/blob/2.3.0/Core/dexkit/dex_item.cpp#L300-L350)：按指令宽度前进并记录低字节，含payload；无code方法保留空序列。
 - [操作码条件](https://github.com/LuckyPray/DexKit/blob/2.3.0/Core/dexkit/dex_item_matcher.cpp#L1446-L1499)：范围、空集合与四模式分支。
-- [序列搜索比较](https://github.com/LuckyPray/DexKit/blob/2.3.0/Core/dexkit/include/string_match.h#L27-L55)：搜索按字节与optional直接比较；尾部使用前述条件文件的标准equal。独立MSVC C++20比较见 `<LOCAL_PATH>
+- [序列搜索比较](https://github.com/LuckyPray/DexKit/blob/2.3.0/Core/dexkit/include/string_match.h#L27-L55)：搜索按字节与optional直接比较；尾部使用前述条件文件的标准equal。独立MSVC C++20比较见 `<LOCAL_PATH>`。
 - [Kotlin序列化](https://github.com/LuckyPray/DexKit/blob/2.3.0/dexkit/src/main/java/org/luckypray/dexkit/query/matchers/base/OpCodesMatcher.kt#L316-L320)与[FlatBuffers字段](https://github.com/LuckyPray/DexKit/blob/2.3.0/Core/dexkit/include/schema/matchers_generated.h#L1106-L1107)：输入先转16位。
 
 这些是源码与标准语义的静态推断，不是实际DexKit 2.3.0二进制、ART或真实APK差分；对于通配和截断需明确选择语义，禁止将候选样本描述为全量等价。

@@ -35,6 +35,9 @@ struct Limits {
     uint64_t max_entry_output_bytes = 64ull * 1024 * 1024;
     uint64_t max_total_output_bytes = 256ull * 1024 * 1024;
     size_t chunk_bytes = 64 * 1024;
+    // Threads extracting entries, including the caller. Above 1, memory and cancel are used
+    // from several threads at once. Results and errors do not depend on it.
+    size_t workers = 1;
 };
 struct Cancel {
     bool (*requested)(void*) noexcept = nullptr;
@@ -43,6 +46,12 @@ struct Cancel {
 struct Selection {
     // Called after complete-name duplicate checks. Null selects all regular files.
     bool (*include)(void*, std::string_view, uint32_t) noexcept = nullptr;
+    void* context = nullptr;
+};
+// One task of the caller that may share the extracting threads. It runs at most once, and not
+// at all when entries are extracted one by one, so the caller has to check.
+struct Beside {
+    void (*run)(void*) noexcept = nullptr;
     void* context = nullptr;
 };
 struct Entry {
@@ -59,5 +68,5 @@ struct Entry {
 // entries own their bytes; memory must outlive every returned PMR container.
 // No result is returned after an incomplete extraction or failed final CRC.
 std::pmr::vector<Entry> read(std::span<const uint8_t> input, const Limits& limits,
-    std::pmr::memory_resource* memory, Cancel cancel = {}, Selection selection = {});
+    std::pmr::memory_resource* memory, Cancel cancel = {}, Selection selection = {}, Beside beside = {});
 }

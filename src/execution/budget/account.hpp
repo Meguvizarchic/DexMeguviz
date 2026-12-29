@@ -7,6 +7,7 @@
 // Part I of LICENSE. Part I controls absolutely over Part II.
 
 #pragma once
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -65,6 +66,12 @@ private:
     std::atomic<uint64_t> total_{0},peak_{0},borrowed_{0};
     std::array<std::atomic<uint64_t>,static_cast<size_t>(MemoryKind::count)> categories_{};
 };
+inline void* allocate_owned(size_t bytes,size_t alignment) {
+#ifdef DMG_TEST_ALLOC_FAILURES
+    if(test_allocations_left>=0&&test_allocations_left--==0)throw std::bad_alloc();
+#endif
+    return std::pmr::new_delete_resource()->allocate(bytes,alignment);
+}
 class AccountResource final : public std::pmr::memory_resource {
 public:
     AccountResource(Account& account,MemoryKind kind):account_(account),kind_(kind){}
@@ -72,17 +79,46 @@ private:
     Account& account_;MemoryKind kind_;
     void* do_allocate(size_t bytes,size_t alignment) override {
         account_.reserve(bytes,kind_);
-        try {
-#ifdef DMG_TEST_ALLOC_FAILURES
-            if(test_allocations_left>=0&&test_allocations_left--==0)throw std::bad_alloc();
-#endif
-            return std::pmr::new_delete_resource()->allocate(bytes,alignment);
-        }
+        try { return allocate_owned(bytes,alignment); }
         catch(...) { account_.release(bytes,kind_);throw; }
     }
     void do_deallocate(void* p,size_t bytes,size_t alignment) override {
         std::pmr::new_delete_resource()->deallocate(p,bytes,alignment);
         account_.release(bytes,kind_);
+    }
+    bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override { return this==&other; }
+};
+// For many small allocations of one thread at a time: takes advances from the account instead of
+// touching its shared counters each time. When an advance does not fit, the unused part goes back
+// first, so limits and errors are those of exact accounting. At most 2*advance is held unused.
+class CreditResource final : public std::pmr::memory_resource {
+public:
+    static constexpr uint64_t advance=64u*1024u;
+    CreditResource(Account& account,MemoryKind kind):account_(account),kind_(kind){}
+    CreditResource(const CreditResource&)=delete;CreditResource& operator=(const CreditResource&)=delete;
+    ~CreditResource(){settle();}
+    void settle() noexcept { if(credit_)account_.release(credit_,kind_);credit_=0; }
+private:
+    Account& account_;MemoryKind kind_;uint64_t credit_=0;
+    void take(uint64_t bytes) {
+        if(credit_<bytes) {
+            const auto more=std::max(advance,bytes-credit_);
+            try { account_.reserve(more,kind_);credit_+=more; }
+            catch(const BudgetExceeded&) { settle();account_.reserve(bytes,kind_);credit_=bytes; }
+        }
+        credit_-=bytes;
+    }
+    void give(uint64_t bytes) noexcept {
+        credit_+=bytes;
+        if(credit_>2*advance) { account_.release(credit_-advance,kind_);credit_=advance; }
+    }
+    void* do_allocate(size_t bytes,size_t alignment) override {
+        take(bytes);
+        try { return allocate_owned(bytes,alignment); }
+        catch(...) { give(bytes);throw; }
+    }
+    void do_deallocate(void* p,size_t bytes,size_t alignment) override {
+        std::pmr::new_delete_resource()->deallocate(p,bytes,alignment);give(bytes);
     }
     bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override { return this==&other; }
 };

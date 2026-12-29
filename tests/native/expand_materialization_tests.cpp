@@ -186,7 +186,7 @@ struct Run {
         return value;
     }
     void failed(const dmg_expand_job_status& value, dmg_status expected) {
-        CHECK(value.lifecycle == (expected == DMG_CANCELLED ? DMG_JOB_CANCELLED : DMG_JOB_FAILED));
+        CHECK(value.lifecycle == uint32_t(expected == DMG_CANCELLED ? DMG_JOB_CANCELLED : DMG_JOB_FAILED));
         CHECK(value.info.outcome.execution_status == expected && value.info.outcome.reason != DMG_RESULT_LIMIT);
         CHECK(value.info.outcome.candidates_count == 0 && value.info.total_candidates == 0 && value.info.frontier_count == 0);
         dmg_error error{};
@@ -208,9 +208,9 @@ struct Run {
 void validate_success(Run& run, const Shape& shape, const dmg_expand_job_status& value) {
     const auto& outcome = value.info.outcome;
     CHECK(value.lifecycle == DMG_JOB_COMPLETED);
-    CHECK(outcome.execution_status == (shape.limited ? DMG_BUDGET_EXCEEDED : DMG_OK));
+    CHECK(outcome.execution_status == uint32_t(shape.limited ? DMG_BUDGET_EXCEEDED : DMG_OK));
     CHECK((outcome.reason == DMG_RESULT_LIMIT) == shape.limited);
-    CHECK(outcome.coverage == (shape.limited ? DMG_COVERAGE_PARTIAL : DMG_COVERAGE_COMPLETE));
+    CHECK(outcome.coverage == uint32_t(shape.limited ? DMG_COVERAGE_PARTIAL : DMG_COVERAGE_COMPLETE));
     CHECK(outcome.candidates_count == shape.rows && value.info.total_candidates == shape.rows);
     CHECK(value.info.frontier_count == shape.frontiers);
     if (shape.limited) CHECK(value.info.graph.identity_count > shape.rows);
@@ -333,7 +333,7 @@ void sync_sweep(const std::filesystem::path& root, const Shape& shape) {
             CHECK(fail_after > 5 && result != nullptr);
             dmg_expand_info info{};
             CHECK(dmg_result_get_expand_info(result, &info, sizeof(info)) == DMG_OK);
-            CHECK(info.outcome.execution_status == (shape.limited ? DMG_BUDGET_EXCEEDED : DMG_OK));
+            CHECK(info.outcome.execution_status == uint32_t(shape.limited ? DMG_BUDGET_EXCEEDED : DMG_OK));
             CHECK((info.outcome.reason == DMG_RESULT_LIMIT) == shape.limited);
             CHECK(info.outcome.candidates_count == shape.rows && info.total_candidates == shape.rows);
             CHECK(info.frontier_count == shape.frontiers);

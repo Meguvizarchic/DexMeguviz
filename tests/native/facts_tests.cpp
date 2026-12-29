@@ -129,7 +129,7 @@ int main(int argc, char** argv) {
                 CHECK(result.availability(instructions::strings) == facts::FactAvailability::checked);
                 CHECK(result.availability(instructions::invokes) == facts::FactAvailability::not_requested);
                 bool invalid=false;
-                for (auto bad : {0u, 256u, uint32_t(instructions::strings | instructions::invokes)}) {
+                for (auto bad : {0u, 1024u, uint32_t(instructions::strings | instructions::invokes)}) {
                     try { (void)result.availability(bad); } catch (const std::invalid_argument&) { invalid=true; }
                     CHECK(invalid); invalid=false;
                 }
@@ -158,7 +158,7 @@ int main(int argc, char** argv) {
             catch (const instructions::DecodeError& error) { CHECK(error.code == instructions::DecodeCode::cancelled); cancelled = true; }
             CHECK(cancelled && cancellation_calls == 1 && resource.current == retained_metadata);
             bool unsupported = false;
-            try { (void)facts::collect_method(bytes, metadata, ordinal(metadata, u"nativeMethod"), 256, &resource); }
+            try { (void)facts::collect_method(bytes, metadata, ordinal(metadata, u"nativeMethod"), 1024, &resource); }
             catch (const instructions::DecodeError& error) { CHECK(error.code == instructions::DecodeCode::unsupported); unsupported = true; }
             CHECK(unsupported && resource.current == retained_metadata);
             bool bad_ordinal = false;

@@ -47,6 +47,10 @@ public final class NativeApkFastQuery {
                maxArchivePerInput<1||maxArchiveTotal<1||maxDexPerInput<1||maxDexTotal<0||maxOneDex<1||
                maxInflight<1||maxZipMetadata<1||maxRowsAggregate<1)
                 throw new IllegalArgumentException("invalid source limits");
+            // maxOneDex is an upper bound, not the real largest DEX, so it is not
+            // compared with maxInflight. Native rejects any entry above maxInflight
+            // with an explicit "DEX entry or source limit" error before extraction;
+            // maxDexPerInput/maxDexTotal are aggregate sums, not per-source caps.
             this.workers=workers;this.maxInputs=maxInputs;this.maxSourcesPerInput=maxSourcesPerInput;
             this.maxSources=maxSources;this.maxEntries=maxEntries;this.maxArchivePerInput=maxArchivePerInput;
             this.maxArchiveTotal=maxArchiveTotal;this.maxDexPerInput=maxDexPerInput;this.maxDexTotal=maxDexTotal;
@@ -99,10 +103,27 @@ public final class NativeApkFastQuery {
                                   boolean digestMatches,int maxWireBytes) throws java.io.IOException {
         Objects.requireNonNull(inputs,"inputs");Objects.requireNonNull(sourceLimits,"sourceLimits");
         Objects.requireNonNull(queryLimits,"queryLimits");Objects.requireNonNull(plans,"plans");
+        String[] slots=new String[inputs.size()];
+        byte[] wire=scanWire(inputs,policy,assumption,sourceLimits,queryLimits,plans,digestMatches,maxWireBytes,slots);
+        return decode(wire,slots,sourceLimits,maxWireBytes);
+    }
+
+    /**
+     * Package-private split of {@link #queryAll}: returns the raw archive wire and fills
+     * {@code slotsOut} with the validated input slots. The optional cache reuses the
+     * exact same wire encoder so a hit and a live scan are decoded by one code path.
+     */
+    static byte[] scanWire(List<Input> inputs,Policy policy,FastDexQuery.InputAssumption assumption,
+                           SourceLimits sourceLimits,FastDexQuery.Limits queryLimits,FastDexQuery.Plans plans,
+                           boolean digestMatches,int maxWireBytes,String[] slotsOut) throws java.io.IOException {
+        Objects.requireNonNull(inputs,"inputs");Objects.requireNonNull(sourceLimits,"sourceLimits");
+        Objects.requireNonNull(queryLimits,"queryLimits");Objects.requireNonNull(plans,"plans");
+        Objects.requireNonNull(slotsOut,"slotsOut");
         if(policy!=Policy.TRUSTED_IMMUTABLE_APK||assumption!=FastDexQuery.InputAssumption.CALLER_ASSERTS_VALID_SORTED_DEX)
             throw new IllegalArgumentException("explicit trusted input assumptions are required");
         if(inputs.isEmpty()||inputs.size()>sourceLimits.maxInputs||maxWireBytes<1||maxWireBytes>64*1024*1024)
             throw new IllegalArgumentException("invalid input count or wire limit");
+        if(slotsOut.length!=inputs.size())throw new IllegalArgumentException("slot array size mismatch");
         List<Input> snapshot=new ArrayList<>(inputs);
         String[] paths=new String[snapshot.size()],slots=new String[snapshot.size()];boolean[] allow=new boolean[snapshot.size()];
         HashSet<String> seen=new HashSet<>();
@@ -115,7 +136,26 @@ public final class NativeApkFastQuery {
         long[] q={queryLimits.maxDexBytes,queryLimits.maxRows,queryLimits.maxCalls,queryLimits.maxTextUnits,
                 queryLimits.maxCodeUnits,queryLimits.maxInstructions,queryLimits.maxWireBytes};
         byte[] wire=plans.scanArchives(paths,slots,allow,sourceLimits.nativeLimits(),q,digestMatches,maxWireBytes);
-        return decode(wire,slots,sourceLimits,maxWireBytes);
+        System.arraycopy(slots,0,slotsOut,0,slots.length);
+        return wire;
+    }
+
+    /** Package-private decoder shared with the optional result cache. */
+    static Result decodeWire(byte[] wire,String[] slots,SourceLimits limits,int maxWireBytes) {
+        return decode(wire,slots,limits,maxWireBytes);
+    }
+
+    /** Package-private slot validation used before a cache lookup. */
+    static String[] inputSlots(List<Input> inputs) {
+        Objects.requireNonNull(inputs,"inputs");
+        String[] slots=new String[inputs.size()];HashSet<String> seen=new HashSet<>();
+        for(int i=0;i<slots.length;i++) {
+            Input x=Objects.requireNonNull(inputs.get(i),"input");String slot=x.slot;
+            if(slot.isEmpty()||slot.length()>4096||slot.indexOf('\0')>=0||!seen.add(slot))
+                throw new IllegalArgumentException("invalid or duplicate input slot");
+            slots[i]=slot;
+        }
+        return slots;
     }
 
     private static int count(ByteBuffer b,int max) {

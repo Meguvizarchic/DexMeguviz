@@ -1,0 +1,2 @@
+-keep class io.github.jichuo1.dexmeguviz.PersistentCacheBridge { *; }
+-keep class io.github.jichuo1.dexmeguviz.PersistentCacheBridge$* { *; }

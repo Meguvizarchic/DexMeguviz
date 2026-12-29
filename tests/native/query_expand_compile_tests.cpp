@@ -76,8 +76,12 @@ int main(){try{
    rejects(ErrorCode::invalid,[&]{(void)compile(doc(tail),&plans,&temporary);});}
   rejects(ErrorCode::invalid,[&]{(void)compile(R"({"schema_version":1,"relation":{"op":"bounded_expand","input":{"op":"scan","relation":"method_defs"}}})",&plans,&temporary);});
   rejects(ErrorCode::unsupported,[&]{(void)compile(R"({"schema_version":1,"relation":{"op":"bounded_expand","input":{"op":"scan","relation":"field_defs"},"max_depth":2}})",&plans,&temporary);});
-  rejects(ErrorCode::unsupported,[&]{(void)compile(doc({},",\"where\":{\"name\":\"A\"}"),&plans,&temporary);});
-  rejects(ErrorCode::unsupported,[&]{(void)compile(doc({},",\"semantics\":\"set\""),&plans,&temporary);});
+  {
+   auto filtered=compile(doc({},",\"where\":{\"name\":\"A\"}"),&plans,&temporary);
+   CHECK(filtered.contains_expand&&filtered.id.starts_with("query:v5:")&&filtered.relations[filtered.relation_root].op==RelOp::filter);
+   auto distinct=compile(doc({},",\"semantics\":\"set\""),&plans,&temporary);
+   CHECK(distinct.contains_expand&&distinct.id.starts_with("query:v5:")&&distinct.relations[distinct.relation_root].op==RelOp::distinct&&distinct.id!=filtered.id);
+  }
   rejects(ErrorCode::unsupported,[&]{(void)compile(R"({"schema_version":1,"relation":{"op":"bounded_expand","input":{"op":"bounded_expand","input":{"op":"scan","relation":"method_defs"},"max_depth":1},"max_depth":2}})",&plans,&temporary);});
   rejects(ErrorCode::unsupported,[&]{(void)compile(doc(",\"walk_where\":{\"pc\":0}"),&plans,&temporary);});
   CHECK(plans.used==0&&temporary.used==0);

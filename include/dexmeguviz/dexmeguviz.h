@@ -13,6 +13,12 @@
 extern "C" {
 #endif
 
+/* Product version (CMake project version; keep in sync). The C ABI contract
+ * version is DMG_ABI_VERSION and changes independently. */
+#define DMG_VERSION_MAJOR 1u
+#define DMG_VERSION_MINOR 2u
+#define DMG_VERSION_PATCH 0u
+#define DMG_VERSION_STRING "1.2.3"
 #define DMG_ABI_VERSION 1u
 #define DMG_MAX_SOURCE_BYTES (16u * 1024u * 1024u)
 typedef struct dmg_snapshot dmg_snapshot;

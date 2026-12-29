@@ -56,5 +56,5 @@ struct MultiResult {
 // cache_work_charged includes conservative replay cleanup reservations.
 MultiResult execute(const reference::DatasetView& dataset,std::span<const Rule> rules,
     std::pmr::memory_resource* coordinator,std::span<std::byte> reserved_cache,
-    uint64_t max_cache_work,bool fused_methods=false);
+    uint64_t max_cache_work,bool fused_methods=false,size_t workers=1);
 }

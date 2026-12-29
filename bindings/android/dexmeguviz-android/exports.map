@@ -1,0 +1,21 @@
+{
+  global:
+    Java_io_github_jichuo1_dexmeguviz_NativeEngine_*;
+    Java_io_github_jichuo1_dexmeguviz_FastDexQuery_*;
+    Java_io_github_jichuo1_dexmeguviz_ScopedMethodQuery_*;
+    Java_io_github_jichuo1_dexmeguviz_Annotations_*;
+    Java_io_github_jichuo1_dexmeguviz_DexSourceExport_*;
+    Java_io_github_jichuo1_dexmeguviz_DexStreamExport_*;
+    Java_io_github_jichuo1_dexmeguviz_OpcodeQuery_*;
+    Java_io_github_jichuo1_dexmeguviz_MethodBatchQuery_*;
+    Java_io_github_jichuo1_dexmeguviz_ScopedMethodBatchQuery_*;
+    Java_io_github_jichuo1_dexmeguviz_ClassAnnotationQuery_*;
+    Java_io_github_jichuo1_dexmeguviz_ScopedClassAnnotationQuery_*;
+    Java_io_github_jichuo1_dexmeguviz_ClassAnnotationStringQuery_*;
+    Java_io_github_jichuo1_dexmeguviz_ScopedClassAnnotationStringQuery_*;
+    Java_io_github_jichuo1_dexmeguviz_ScopedOpcodeQuery_*;
+    Java_io_github_jichuo1_dexmeguviz_PersistentCacheBridge_*;
+    dmg_*;
+  local:
+    *;
+};

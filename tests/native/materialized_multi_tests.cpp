@@ -190,10 +190,11 @@ int main(int argc,char** argv){try{
  }
  // Find a deterministic Engine limit where evaluation succeeds but one of the
  // subsequent C materializations fails; no previous Result may escape or leak.
- uint64_t compile_peak=0;{auto s=planner::IsolatedMultiSession::open(&opts,sources.data(),sources.size(),&so);s->add("one",one);s->add("two",two);compile_peak=s->stats().peak_owned_bytes;}
+ // Start from the bytes in use: the peak also holds credit that parsing did not use.
+ uint64_t compiled=0;{auto s=planner::IsolatedMultiSession::open(&opts,sources.data(),sources.size(),&so);s->add("one",one);s->add("two",two);compiled=s->stats().owned_bytes;}
  bool materialize_failed=false;
  for(uint64_t extra=0;extra<=65536&&!materialize_failed;extra+=128){
-  auto tight=opts;tight.owned_bytes_limit=compile_peak+extra;
+  auto tight=opts;tight.owned_bytes_limit=compiled+extra;
   try{auto s=planner::IsolatedMultiSession::open(&tight,sources.data(),sources.size(),&so);s->add("one",one);s->add("two",two);const auto before=s->stats();
    try{auto b=s->execute_materialized(ids,0,0);(void)b;}
    catch(const planner::BatchMaterializationError& e2){CHECK(e2.status==DMG_BUDGET_EXCEEDED);if(e2.rule_index==1)materialize_failed=true;}

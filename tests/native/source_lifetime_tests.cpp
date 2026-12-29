@@ -167,7 +167,7 @@ int main(int argc, char** argv) {
         CHECK(dmg_snapshot_open_copy_in(owned_limited.get(), original.data(), original.size(), &options, &raw, &error) == DMG_BUDGET_EXCEEDED);
         CHECK(raw == nullptr && stats(owned_limited.get()).owned_bytes == owned_baseline);
 
-        std::unique_ptr<std::FILE, decltype(&std::fclose)> file(std::tmpfile(), &std::fclose);
+        std::unique_ptr<std::FILE, decltype([](std::FILE* stream) { std::fclose(stream); })> file(std::tmpfile());
         CHECK(file != nullptr);
         const std::vector<uint8_t> prefix(23, 0x5a);
         CHECK(std::fwrite(prefix.data(), 1, prefix.size(), file.get()) == prefix.size());

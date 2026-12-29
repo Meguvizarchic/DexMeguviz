@@ -46,7 +46,9 @@ with tempfile.TemporaryDirectory(prefix='dmg-expand-version-') as tmp:
   rc,actual=run(i,q);assert rc==2 and actual['execution_status']=='Unsupported' and not actual['candidates'],(i,actual)
   assert actual.get('message')!='unknown required capability',(i,actual)
  rc,required=run('capability',{'relation':'method_defs','required_capabilities':['bounded_expand']})
- assert rc==0 and required['query_id'].startswith('query:v5:') and required['profile']=='dex-query-expand-v5',required
+ assert rc==2 and required['execution_status']=='Unsupported' and required['error']['message']=='bounded_expand capability requires an expand relation',required
+ rc,expanded=run('expand',{'relation':expand,'required_capabilities':['bounded_expand']})
+ assert rc==0 and expanded['query_id'].startswith('query:v5:') and expanded['profile']=='dex-query-expand-v5',expanded
  rc,normal=run('normal',{'relation':'method_defs'})
  assert rc==0 and normal['query_id'].startswith('query:v1:') and normal['profile']=='dex-query-method-v1',normal
 print('PASS draft v5 capability identity and',len(cases),'v6-v15 mixed rejection cases')

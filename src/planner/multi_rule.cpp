@@ -39,7 +39,7 @@ OutcomeCode decoder_status(instructions::DecodeCode code)noexcept{
 }
 }
 MultiResult execute(const reference::DatasetView& dataset,std::span<const Rule> rules,
-    std::pmr::memory_resource* coordinator,std::span<std::byte> reserved_cache,uint64_t max_cache_work,bool fused_methods){
+    std::pmr::memory_resource* coordinator,std::span<std::byte> reserved_cache,uint64_t max_cache_work,bool fused_methods,size_t workers){
     if(!coordinator||rules.size()>256)throw std::invalid_argument("invalid multi-rule request");
     reject_overlap(reserved_cache,dataset.sources.data(),dataset.sources.size());
     reject_overlap(reserved_cache,dataset.input_slots.data(),dataset.input_slots.size());
@@ -68,7 +68,7 @@ MultiResult execute(const reference::DatasetView& dataset,std::span<const Rule> 
     if(fused_methods&&std::all_of(rules.begin(),rules.end(),[](const auto& r){return !r.cancel.requested&&r.allocation_replay_safe;})){
         std::pmr::vector<reference::FusedMethodLane> lanes(coordinator);lanes.reserve(rules.size());
         for(size_t i=0;i<rules.size();++i){out.rules[i].result.emplace(rules[i].memory);lanes.push_back({rules[i].plan,&out.rules[i].progress,&*out.rules[i].result,rules[i].memory,{}});}
-        if(reference::execute_fused_methods(dataset,lanes,cache?&*cache:nullptr)){
+        if(reference::execute_fused_methods(dataset,lanes,cache?&*cache:nullptr,workers)){
             out.fused_methods_used=true;
             for(size_t i=0;i<lanes.size();++i){auto& dst=out.rules[i];
                 if(!lanes[i].error){dst.code=OutcomeCode::result_available;continue;}

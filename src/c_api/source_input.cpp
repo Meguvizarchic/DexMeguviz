@@ -9,9 +9,21 @@
 #include "runtime.hpp"
 #include "raw_fill.hpp"
 #include "source/sha256.hpp"
+#include "source/ordered_work.hpp"
 #include "format/dex041/container.hpp"
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <charconv>
+#include <cstddef>
+#include <exception>
 #include <limits>
+#include <memory_resource>
+#include <span>
+#include <thread>
+#ifdef DMG_TEST_PREPARE_FAULTS
+namespace dexmeguviz::runtime { std::atomic<size_t> test_prepare_workers{0},test_prepare_thread_limit{SIZE_MAX},test_prepare_fault_entry{SIZE_MAX},test_prepare_threads_started{0};std::atomic<bool> test_prepare_fault_budget{false}; }
+#endif
 #ifdef DMG_TEST_APK_FD_READ_BARRIER
 #include <atomic>
 namespace dexmeguviz::runtime { std::atomic<void(*)(uint64_t)> test_apk_fd_read_barrier{nullptr}; }
@@ -47,7 +59,7 @@ void prepare(Source& s,const dmg_open_options& o,const std::pmr::string* same_ow
     if(o.expected_sha256&&bounded(o.expected_sha256)!=s.digest)throw Stop{DMG_SOURCE_MISMATCH};
     s.expected_verified=s.expected_verified||o.expected_sha256!=nullptr;
     s.slot_key=bounded(o.slot_key,"0");if(s.role.empty())s.role="raw-dex";
-    s.facts=read_metadata(bytes,&s.engine->fact_resource);s.content="sha256:raw-dex:v1:";number(s.content,bytes.size());s.content+=':';s.content+=s.digest;
+    s.facts=read_metadata(bytes,&s.fact_memory);s.fact_memory.settle();s.content="sha256:raw-dex:v1:";number(s.content,bytes.size());s.content+=':';s.content+=s.digest;
     const auto ns=bounded(o.source_namespace,"default"),slot=bounded(o.slot_key,"0");
     s.logical="logical-dex:v1:";frame(s.logical,s.content);s.logical+="header-offset:0";
     std::pmr::string scratch("dmg:occurrence:v2:",&s.engine->scratch_resource);frame(scratch,ns);
@@ -85,6 +97,51 @@ uint32_t dex_ordinal(std::string_view name,bool& invalid)noexcept{
 }
 struct Selection {bool invalid=false;};
 bool select_dex(void* context,std::string_view name,uint32_t)noexcept{return dex_ordinal(name,static_cast<Selection*>(context)->invalid)!=0;}
+// Appends one source per entry in order. Entries are independent, so their digests and
+// metadata are computed on a few threads. The outcome matches the one-by-one loop: that
+// loop finishes the work from the first entry whose parse or budget failed.
+void append_entries(Dataset& dataset,InputRecord& input,uint32_t input_index,std::pmr::vector<archive::Entry>& entries,uint64_t& dex_bytes){
+    const auto& e=dataset.engine;
+    const dmg_open_options open{sizeof(dmg_open_options),DMG_ABI_VERSION,e->max_source_bytes,dataset.namespace_key.c_str(),input.slot.c_str(),nullptr};
+    const auto make=[&](archive::Entry& entry){
+        auto source=state<Source>(e);source->input_index=input_index;source->role=input.role;
+        source->entry_index=entry.index;source->entry_name=entry.name;source->archive_digest=input.digest;
+        source->crc_verified=entry.crc_verified;source->header_verified=entry.header_consistency_verified;source->expected_verified=input.expected_verified;
+        source->bytes=std::move(entry.bytes);return source;
+    };
+    const auto run=[&](Source& source){
+        try{prepare(source,open);}catch(const ReadError& failure){throw ReadError(failure.code,failure.offset,"DEX entry "+std::string(source.entry_name)+": "+failure.what());}
+    };
+    const auto append=[&](const std::shared_ptr<Source>& source){dataset.sources.push_back(source);dex_bytes+=source->view().size();++input.source_count;};
+    size_t done=0;
+    const size_t workers=std::min(entries.size(),ordered_workers());
+    if(workers>1){
+        std::pmr::vector<std::shared_ptr<Source>> ready(&e->scratch_resource);
+        try{
+            ready.reserve(entries.size());for(auto& entry:entries)ready.push_back(make(entry));
+            const auto [failed,error]=run_ordered(ready.size(),workers,[&](size_t i){
+#ifdef DMG_TEST_PREPARE_FAULTS
+                if(i==test_prepare_fault_entry){if(test_prepare_fault_budget)throw BudgetExceeded();throw std::bad_alloc();}
+#endif
+                run(*ready[i]);
+            });
+            // A failed system allocation is reported; it must not turn into success by retrying.
+            if(error)try{std::rethrow_exception(error);}catch(const ReadError&){}catch(const BudgetExceeded&){}
+            for(;done<failed;++done){append(ready[done]);ready[done].reset();}
+        }catch(const BudgetExceeded&){}
+        for(size_t i=done;i<ready.size();++i)entries[i].bytes=std::move(ready[i]->bytes);
+    }
+    for(;done<entries.size();++done){const auto source=make(entries[done]);run(*source);append(source);}
+}
+// Hashes into storage the caller reserved; the text passes through the stack, so nothing can fail.
+struct ArchiveHash {
+    std::span<const uint8_t> bytes;std::pmr::string& digest;bool done=false;
+    void run()noexcept{
+        alignas(std::max_align_t) std::array<std::byte,512> space;std::pmr::monotonic_buffer_resource local(space.data(),space.size(),std::pmr::null_memory_resource());
+        digest.assign(sha256<std::pmr::string>(bytes,&local));done=true;
+    }
+    static void call(void* self)noexcept{static_cast<ArchiveHash*>(self)->run();}
+};
 void validate(const std::shared_ptr<EngineState>& e,const dmg_open_options* o,uint64_t length){
     if(!o||o->struct_size!=sizeof(*o)||o->abi_version!=DMG_ABI_VERSION)throw Stop{DMG_INVALID_ARGUMENT};admit(e);
     const uint64_t limit=o->max_source_bytes?o->max_source_bytes:e->max_source_bytes;
@@ -211,7 +268,7 @@ dmg_status dmg_snapshot_open_sources(dmg_engine* engine,const dmg_source_spec* s
             input.slot=slot;input.role=bounded(spec.role,"source");input.allow_no_dex=spec.allow_no_dex!=0;input.bytes=owned.size();
             input.digest=sha256<std::pmr::string>(owned,&e->source_resource);
             if(spec.expected_sha256&&bounded(spec.expected_sha256)!=input.digest)throw Stop{DMG_SOURCE_MISMATCH};input.expected_verified=spec.expected_sha256!=nullptr;
-            input.format=spec.format==DMG_INPUT_AUTO?(owned.size()>=2&&owned[0]=='P'&&owned[1]=='K'?DMG_INPUT_APK:DMG_INPUT_RAW_DEX):spec.format;
+            input.format=spec.format==DMG_INPUT_AUTO?(owned.size()>=2&&owned[0]=='P'&&owned[1]=='K'?uint32_t{DMG_INPUT_APK}:uint32_t{DMG_INPUT_RAW_DEX}):spec.format;
             input.content=input.format==DMG_INPUT_APK?"sha256:apk:v1:":"sha256:raw-dex:v1:";number(input.content,input.bytes);input.content+=':';input.content+=input.digest;
             if(input.format==DMG_INPUT_RAW_DEX){
                 if(dataset->sources.size()>=options->max_sources||owned.size()>max_dex_bytes-dex_bytes)throw BudgetExceeded();
@@ -219,7 +276,7 @@ dmg_status dmg_snapshot_open_sources(dmg_engine* engine,const dmg_source_spec* s
                 const dmg_open_options open{sizeof(dmg_open_options),DMG_ABI_VERSION,e->max_source_bytes,dataset->namespace_key.c_str(),input.slot.c_str(),nullptr};prepare(*source,open,&input.digest);
                 dex_bytes+=source->view().size();dataset->sources.push_back(std::move(source));input.source_count=1;input.container_checked=true;
             }else{
-                archive::Limits limits;limits.max_archive_bytes=e->max_source_bytes;limits.max_entry_output_bytes=e->max_source_bytes;limits.max_total_output_bytes=max_dex_bytes-dex_bytes;
+                archive::Limits limits;limits.workers=ordered_workers();limits.max_archive_bytes=e->max_source_bytes;limits.max_entry_output_bytes=e->max_source_bytes;limits.max_total_output_bytes=max_dex_bytes-dex_bytes;
                 Selection selection;auto entries=archive::read(owned,limits,&e->source_resource,{}, {select_dex,&selection});
                 // Entries own verified bytes; the compressed input is no longer needed by the dataset.
                 {std::pmr::vector<uint8_t> released(&e->source_resource);owned.swap(released);}
@@ -227,13 +284,7 @@ dmg_status dmg_snapshot_open_sources(dmg_engine* engine,const dmg_source_spec* s
                 if(entries.empty()&&!input.allow_no_dex)throw ReadError(ReadCode::corrupt,0,"APK code source contains no canonical DEX entries");
                 if(entries.size()>options->max_sources-dataset->sources.size())throw BudgetExceeded();
                 std::sort(entries.begin(),entries.end(),[](const auto& a,const auto& b){bool ignored=false;return dex_ordinal(a.name,ignored)<dex_ordinal(b.name,ignored);});
-                for(auto& entry:entries){
-                    auto source=state<Source>(e);source->bytes=std::move(entry.bytes);source->input_index=input_index;source->role=input.role;
-                    source->entry_index=entry.index;source->entry_name=entry.name;source->archive_digest=input.digest;source->crc_verified=entry.crc_verified;source->header_verified=entry.header_consistency_verified;source->expected_verified=input.expected_verified;
-                    const dmg_open_options open{sizeof(dmg_open_options),DMG_ABI_VERSION,e->max_source_bytes,dataset->namespace_key.c_str(),input.slot.c_str(),nullptr};
-                    try{prepare(*source,open);}catch(const ReadError& failure){throw ReadError(failure.code,failure.offset,"DEX entry "+std::string(source->entry_name)+": "+failure.what());}
-                    dex_bytes+=source->view().size();dataset->sources.push_back(std::move(source));++input.source_count;
-                }
+                append_entries(*dataset,input,input_index,entries,dex_bytes);
                 input.container_checked=true;
             }
         }
@@ -270,28 +321,26 @@ dmg_status dmg_snapshot_open_apk_fds_v1(dmg_engine* engine,const dmg_apk_fd_spec
             read_fd_bytes(owned,spec.fd,spec.offset,spec.length,true);
             dataset->inputs.emplace_back(&e->source_resource);auto& input=dataset->inputs.back();
             input.slot=bounded(spec.slot_key);input.role=bounded(spec.role,"source");input.allow_no_dex=spec.allow_no_dex!=0;
-            input.bytes=owned.size();input.digest=sha256<std::pmr::string>(owned,&e->source_resource);
-            if(spec.expected_sha256&&bounded(spec.expected_sha256)!=input.digest)throw Stop{DMG_SOURCE_MISMATCH};
+            input.bytes=owned.size();input.digest.reserve(64);
+            ArchiveHash hash{owned,input.digest};
+            if(spec.expected_sha256){hash.run();if(bounded(spec.expected_sha256)!=input.digest)throw Stop{DMG_SOURCE_MISMATCH};}
             input.expected_verified=spec.expected_sha256!=nullptr;input.format=DMG_INPUT_APK;
-            input.content="sha256:apk:v1:";number(input.content,input.bytes);input.content+=':';input.content+=input.digest;
-            archive::Limits limits;limits.max_archive_bytes=options->max_archive_bytes;
+            input.content="sha256:apk:v1:";number(input.content,input.bytes);input.content+=':';input.content.reserve(input.content.size()+64);
+            archive::Limits limits;limits.workers=ordered_workers();limits.max_archive_bytes=options->max_archive_bytes;
             limits.max_entry_output_bytes=std::min(options->max_dex_bytes,e->max_source_bytes);
             limits.max_total_output_bytes=options->max_total_dex_bytes-dex_bytes;limits.max_entries=options->max_entries;
             limits.max_central_directory_bytes=options->max_central_directory_bytes;limits.max_total_name_bytes=options->max_total_name_bytes;
-            Selection selection;auto entries=archive::read(owned,limits,&e->source_resource,{}, {select_dex,&selection});
+            // Without an expected digest nothing waits for the hash, so it shares the extracting threads.
+            archive::Beside beside;if(!hash.done)beside={ArchiveHash::call,&hash};
+            Selection selection;auto entries=archive::read(owned,limits,&e->source_resource,{}, {select_dex,&selection},beside);
+            if(!hash.done)hash.run();
+            input.content+=input.digest;
             {std::pmr::vector<uint8_t> released(&e->source_resource);owned.swap(released);}
             if(selection.invalid)throw ReadError(ReadCode::corrupt,0,"noncanonical classesN.dex entry");
             if(entries.empty()&&!input.allow_no_dex)throw ReadError(ReadCode::corrupt,0,"APK code source contains no canonical DEX entries");
             if(entries.size()>options->max_sources-dataset->sources.size())throw BudgetExceeded();
             std::sort(entries.begin(),entries.end(),[](const auto& a,const auto& b){bool ignored=false;return dex_ordinal(a.name,ignored)<dex_ordinal(b.name,ignored);});
-            for(auto& entry:entries){
-                auto source=state<Source>(e);source->bytes=std::move(entry.bytes);source->input_index=input_index;source->role=input.role;
-                source->entry_index=entry.index;source->entry_name=entry.name;source->archive_digest=input.digest;
-                source->crc_verified=entry.crc_verified;source->header_verified=entry.header_consistency_verified;source->expected_verified=input.expected_verified;
-                const dmg_open_options open{sizeof(dmg_open_options),DMG_ABI_VERSION,e->max_source_bytes,dataset->namespace_key.c_str(),input.slot.c_str(),nullptr};
-                try{prepare(*source,open);}catch(const ReadError& failure){throw ReadError(failure.code,failure.offset,"DEX entry "+std::string(source->entry_name)+": "+failure.what());}
-                dex_bytes+=source->view().size();dataset->sources.push_back(std::move(source));++input.source_count;
-            }
+            append_entries(*dataset,input,input_index,entries,dex_bytes);
             input.container_checked=true;
         }
         finish_dataset(*dataset);*out=handle<dmg_snapshot>(e,std::move(dataset));return DMG_OK;
@@ -311,7 +360,7 @@ dmg_status dmg_snapshot_open_dex041_copy_v1(dmg_engine* engine,const uint8_t* da
         const auto headers=dex041::enumerate(storage->view(),&engine->owner->scratch_resource,options->max_logical_dex);
         auto dataset=state<Dataset>(engine->owner);dataset->namespace_key=bounded(options->source_namespace,"default");dataset->scope_complete=options->scope_complete!=0;
         dataset->inputs.emplace_back(memory);auto& input=dataset->inputs.back();input.format=DMG_INPUT_DEX041_EXPERIMENTAL;input.slot=bounded(options->slot_key,"0");input.role="dex041-container";input.digest=storage->digest;input.content=storage->content;input.bytes=size;input.source_count=static_cast<uint32_t>(headers.size());input.container_checked=true;input.expected_verified=options->expected_sha256!=nullptr;
-        for(const auto& header:headers){auto source=state<Source>(engine->owner);source->physical_owner=storage;source->facts=read_metadata_041(source->view(),header.offset,&engine->owner->fact_resource);source->digest=storage->digest;source->content=storage->content;source->slot_key=input.slot;source->role=input.role;source->input_index=0;source->expected_verified=input.expected_verified; // ZIP header-consistency evidence remains false for this raw container.
+        for(const auto& header:headers){auto source=state<Source>(engine->owner);source->physical_owner=storage;source->facts=read_metadata_041(source->view(),header.offset,&source->fact_memory);source->fact_memory.settle();source->digest=storage->digest;source->content=storage->content;source->slot_key=input.slot;source->role=input.role;source->input_index=0;source->expected_verified=input.expected_verified; // ZIP header-consistency evidence remains false for this raw container.
             source->logical="logical-dex:041-v1:";frame(source->logical,source->content);source->logical+="header-offset:";number(source->logical,header.offset);
             std::pmr::string identity("dmg:occurrence:041-v1:",&engine->owner->scratch_resource);frame(identity,dataset->namespace_key);frame(identity,input.slot);frame(identity,input.role);frame(identity,source->logical);source->occurrence="occurrence:041-v1:";source->occurrence+=sha256<std::pmr::string>({reinterpret_cast<const uint8_t*>(identity.data()),identity.size()},memory);
             identity="dmg:logical-snapshot:041-v1:";frame(identity,dataset->namespace_key);frame(identity,source->occurrence);source->snapshot="snapshot:041-logical-v1:";source->snapshot+=sha256<std::pmr::string>({reinterpret_cast<const uint8_t*>(identity.data()),identity.size()},memory);dataset->sources.push_back(std::move(source));

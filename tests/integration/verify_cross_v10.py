@@ -79,7 +79,8 @@ def main():
  with tempfile.TemporaryDirectory(prefix='cross-v10-') as tmp:
   tmp=Path(tmp);generated=tmp/'generated';subprocess.run([sys.executable,'-B',str(HERE.parent/'fixtures/generators/generate_cross_v10.py'),'--output',str(generated)],check=True,capture_output=True)
   fixtures=a.fixtures.resolve() if a.fixtures else generated
-  for name in ('child.dex','contract.dex','object.dex','manifest.json'):assert (fixtures/name).read_bytes()==(generated/name).read_bytes()
+  for name in ('child.dex','contract.dex','object.dex'):assert (fixtures/name).read_bytes()==(generated/name).read_bytes()
+  assert (fixtures/'manifest.json').read_text(encoding='utf-8')==(generated/'manifest.json').read_text(encoding='utf-8')
   sources=[parse(fixtures/name) for name in ('child.dex','contract.dex','object.dex')]
   child,iface,root=sources;assert child['owner']=='Lcross/Child;' and child['parent']=='Ljava/lang/Object;' and child['interfaces']==['Lcross/Contract;']
   assert iface['owner']=='Lcross/Contract;' and iface['flags']==0x601 and root['owner']=='Ljava/lang/Object;'

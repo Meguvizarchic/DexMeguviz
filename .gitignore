@@ -10,5 +10,6 @@ __pycache__/
 /references/
 *.dex
 *.apk
+*.zip
 *.log
 hs_err_pid*.log

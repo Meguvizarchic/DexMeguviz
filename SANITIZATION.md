@@ -57,6 +57,15 @@
 仍由所有者决定。`LICENSE`、`NOTICE` 与本节的文字更新是许可证确认后的后续提交，
 不属于初始导出快照，因此未列入 `SANITIZATION_MANIFEST.json` 的逐文件哈希清单。
 
+## 后续同步
+
+初始导出之后的源码同步由本机脚本完成，规则与上文一致：本机路径替换为 `<LOCAL_PATH>`，
+其他敏感命中一律中止导出；二进制夹具、`benchmarks/fast` 与本机证据仍不公开。
+`SANITIZATION_MANIFEST.json` 只描述初始导出，不随后续同步更新。
+
+可重建的合成夹具由 `tools/ci/build_fixtures.py` 按 `tests/fixtures/rebuild.json` 生成并校验 SHA-256；
+其中 `unavailable` 列出的夹具无法重建，依赖它们的测试由 `tools/ci/run_ctest.py` 逐项列出，不计为通过。
+
 ## 已知限制
 
 - 本副本未包含可用于完整复现验证的二进制夹具与设备证据，CI/构建需自行准备依赖与工具链。

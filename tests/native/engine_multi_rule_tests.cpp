@@ -25,7 +25,7 @@ int main(int argc,char** argv){try{
     auto dataset=runtime::state<runtime::Dataset>(engine);
     auto source=runtime::state<runtime::Source>(engine);
     source->bytes.assign(bytes.begin(),bytes.end());
-    source->facts=read_metadata(source->view(),&engine->fact_resource);
+    source->facts=read_metadata(source->view(),&source->fact_memory);source->fact_memory.settle();
     dataset->sources.push_back(source);dataset->inputs.emplace_back(&engine->source_resource);
     auto query_state=runtime::state<runtime::QueryState>(engine);
     query_state->plan.emplace(query::compile(R"({"schema_version":1,"relation":"method_defs","where":{"name":"uses","using_strings":{"all":["used-string"]}}})",&engine->query_resource,&engine->scratch_resource));

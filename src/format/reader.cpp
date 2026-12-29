@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <limits>
 #include <string_view>
 #include <tuple>
@@ -104,6 +105,7 @@ private:
     uint64_t text_units = 0;
     uint64_t list_items = 0;
     uint32_t data_offset = 0;
+    size_t next_code = 0;
 
     [[noreturn]] void fail(uint64_t at, const char* message) const {
         throw ReadError(ReadCode::corrupt, at, message);
@@ -565,40 +567,53 @@ private:
                 fail(offset, "call site requires method handle, string and method type");
         }
     }
+    // Decodes one string_data item and leaves cursor after its terminator.
+    std::pmr::u16string string_data(uint64_t& cursor, const Section& area) {
+        const uint64_t offset = cursor;
+        const auto count = uleb(cursor, area.end);
+        if (count > max_string_units) throw ReadError(ReadCode::budget, offset, "string exceeds 1048576 UTF-16 units");
+        range(cursor, uint64_t(count) + 1, 1, area.end);
+        charge_text(count, offset);
+        std::pmr::u16string value(resource);
+        value.reserve(count);
+        // count + 1 bytes are known to be readable, so the ASCII prefix needs no further checks.
+        const auto* const encoded = bytes.data() + cursor;
+        uint32_t ascii = 0;
+        while (ascii < count && encoded[ascii] >= 1 && encoded[ascii] <= 0x7f) ++ascii;
+        value.resize(ascii);
+        std::copy_n(encoded, ascii, value.data());
+        cursor += ascii;
+        for (uint32_t unit = ascii; unit < count; ++unit) {
+            range(cursor, 1, 1, area.end);
+            const auto first = bytes[cursor++];
+            uint16_t decoded = 0;
+            if (first >= 1 && first <= 0x7f) decoded = first;
+            else if ((first & 0xe0) == 0xc0) {
+                range(cursor, 1, 1, area.end);
+                const auto second = bytes[cursor++];
+                if ((second & 0xc0) != 0x80) fail(cursor - 1, "invalid MUTF-8 continuation byte");
+                decoded = static_cast<uint16_t>(((first & 0x1f) << 6) | (second & 0x3f));
+                if (decoded < 0x80 && !(first == 0xc0 && second == 0x80)) fail(cursor - 2, "overlong MUTF-8 encoding");
+            } else if ((first & 0xf0) == 0xe0) {
+                range(cursor, 2, 1, area.end);
+                const auto second = bytes[cursor++], third = bytes[cursor++];
+                if ((second & 0xc0) != 0x80 || (third & 0xc0) != 0x80) fail(cursor - 2, "invalid MUTF-8 continuation byte");
+                decoded = static_cast<uint16_t>(((first & 0x0f) << 12) | ((second & 0x3f) << 6) | (third & 0x3f));
+                if (decoded < 0x800) fail(cursor - 3, "overlong MUTF-8 encoding");
+            } else fail(cursor - 1, "invalid MUTF-8 lead byte or premature terminator");
+            value.push_back(static_cast<char16_t>(decoded));
+        }
+        range(cursor, 1, 1, area.end);
+        if (bytes[cursor++] != 0) fail(cursor - 1, "MUTF-8 UTF-16 length or terminator mismatch");
+        return value;
+    }
     void read_shared_strings(){
         const auto& table=tables[0];const auto* area_ptr=find(0x2002);
         if(!area_ptr){if(table.count)fail(table.offset,"missing shared string data");return;}
         const auto& area=*area_ptr;std::pmr::vector<uint32_t> offsets(resource);std::pmr::vector<std::pmr::u16string> values(resource);offsets.reserve(area.count);values.reserve(area.count);
         uint64_t cursor=area.offset;
         for(uint32_t i=0;i<area.count;++i){const uint64_t offset=cursor;
-            const auto count = uleb(cursor, area.end);
-            if (count > max_string_units) throw ReadError(ReadCode::budget, offset, "string exceeds 1048576 UTF-16 units");
-            range(cursor, uint64_t(count) + 1, 1, area.end);
-            charge_text(count, offset);
-            std::pmr::u16string value(resource);
-            value.reserve(count);
-            for (uint32_t unit = 0; unit < count; ++unit) {
-                range(cursor, 1, 1, area.end);
-                const auto first = bytes[cursor++];
-                uint16_t decoded = 0;
-                if (first >= 1 && first <= 0x7f) decoded = first;
-                else if ((first & 0xe0) == 0xc0) {
-                    range(cursor, 1, 1, area.end);
-                    const auto second = bytes[cursor++];
-                    if ((second & 0xc0) != 0x80) fail(cursor - 1, "invalid MUTF-8 continuation byte");
-                    decoded = static_cast<uint16_t>(((first & 0x1f) << 6) | (second & 0x3f));
-                    if (decoded < 0x80 && !(first == 0xc0 && second == 0x80)) fail(cursor - 2, "overlong MUTF-8 encoding");
-                } else if ((first & 0xf0) == 0xe0) {
-                    range(cursor, 2, 1, area.end);
-                    const auto second = bytes[cursor++], third = bytes[cursor++];
-                    if ((second & 0xc0) != 0x80 || (third & 0xc0) != 0x80) fail(cursor - 2, "invalid MUTF-8 continuation byte");
-                    decoded = static_cast<uint16_t>(((first & 0x0f) << 12) | ((second & 0x3f) << 6) | (third & 0x3f));
-                    if (decoded < 0x800) fail(cursor - 3, "overlong MUTF-8 encoding");
-                } else fail(cursor - 1, "invalid MUTF-8 lead byte or premature terminator");
-                value.push_back(static_cast<char16_t>(decoded));
-            }
-            range(cursor, 1, 1, area.end);
-            if (bytes[cursor++] != 0) fail(cursor - 1, "MUTF-8 UTF-16 length or terminator mismatch");
+            auto value = string_data(cursor, area);
             offsets.push_back(static_cast<uint32_t>(offset));values.push_back(std::move(value));
         }
         strings.reserve(table.count);for(uint32_t i=0;i<table.count;++i){const auto offset=u32(uint64_t(table.offset)+i*4);const auto found=std::lower_bound(offsets.begin(),offsets.end(),offset);if(found==offsets.end()||*found!=offset)fail(offset,"shared string offset is not an item start");const auto& value=values[found-offsets.begin()];if(!strings.empty()&&strings.back()>=value)fail(offset,"string ID order");charge_text(value.size(),offset);strings.emplace_back(value);}
@@ -616,34 +631,7 @@ private:
             const uint64_t offset = u32(uint64_t(table.offset) + uint64_t(i) * 4);
             const auto& area = section(0x2002, offset);
             uint64_t cursor = offset;
-            const auto count = uleb(cursor, area.end);
-            if (count > max_string_units) throw ReadError(ReadCode::budget, offset, "string exceeds 1048576 UTF-16 units");
-            range(cursor, uint64_t(count) + 1, 1, area.end);
-            charge_text(count, offset);
-            std::pmr::u16string value(resource);
-            value.reserve(count);
-            for (uint32_t unit = 0; unit < count; ++unit) {
-                range(cursor, 1, 1, area.end);
-                const auto first = bytes[cursor++];
-                uint16_t decoded = 0;
-                if (first >= 1 && first <= 0x7f) decoded = first;
-                else if ((first & 0xe0) == 0xc0) {
-                    range(cursor, 1, 1, area.end);
-                    const auto second = bytes[cursor++];
-                    if ((second & 0xc0) != 0x80) fail(cursor - 1, "invalid MUTF-8 continuation byte");
-                    decoded = static_cast<uint16_t>(((first & 0x1f) << 6) | (second & 0x3f));
-                    if (decoded < 0x80 && !(first == 0xc0 && second == 0x80)) fail(cursor - 2, "overlong MUTF-8 encoding");
-                } else if ((first & 0xf0) == 0xe0) {
-                    range(cursor, 2, 1, area.end);
-                    const auto second = bytes[cursor++], third = bytes[cursor++];
-                    if ((second & 0xc0) != 0x80 || (third & 0xc0) != 0x80) fail(cursor - 2, "invalid MUTF-8 continuation byte");
-                    decoded = static_cast<uint16_t>(((first & 0x0f) << 12) | ((second & 0x3f) << 6) | (third & 0x3f));
-                    if (decoded < 0x800) fail(cursor - 3, "overlong MUTF-8 encoding");
-                } else fail(cursor - 1, "invalid MUTF-8 lead byte or premature terminator");
-                value.push_back(static_cast<char16_t>(decoded));
-            }
-            range(cursor, 1, 1, area.end);
-            if (bytes[cursor++] != 0) fail(cursor - 1, "MUTF-8 UTF-16 length or terminator mismatch");
+            auto value = string_data(cursor, area);
             if (!strings.empty() && strings.back() >= value) fail(offset, "string IDs are not strictly ordered by UTF-16 units");
             strings.push_back(std::move(value));
             ranges.emplace_back(offset, cursor);
@@ -737,6 +725,7 @@ private:
                 const auto& parameter = type(p.parameters[j]);
                 if (s[j + 1] != short_type(parameter)) fail(at, "shorty parameter mismatch");
                 append(p.descriptor, parameter, at);
+                p.parameter_words += parameter == u"J" || parameter == u"D" ? 2 : 1;
             }
             append(p.descriptor, u")", at); append(p.descriptor, type(result), at);
             if (!protos.empty()) {
@@ -938,16 +927,15 @@ private:
         finish_section(*area, cursor);
         // Opcode decoding and PC instruction-boundary validation remain separate capabilities.
     }
-    uint32_t code(uint32_t offset, const Prototype& prototype, uint32_t flags) const {
-        const auto found = std::lower_bound(code_items.begin(), code_items.end(), offset,
-            [](const CodeItem& item, uint32_t key) { return item.offset < key; });
+    uint32_t code(uint32_t offset, const Prototype& prototype, uint32_t flags) {
+        // Methods usually refer to code items in file order.
+        auto found = code_items.begin() + static_cast<std::ptrdiff_t>(next_code);
+        if (found == code_items.end() || found->offset != offset)
+            found = std::lower_bound(code_items.begin(), code_items.end(), offset,
+                [](const CodeItem& item, uint32_t key) { return item.offset < key; });
         if (found == code_items.end() || found->offset != offset)
             fail(offset, "code reference is not an indexed code_item start");
-        uint64_t incoming = flags & 0x8 ? 0 : 1;
-        for (const auto parameter : prototype.parameters) {
-            const auto& name = type(parameter);
-            incoming += name == u"J" || name == u"D" ? 2 : 1;
-        }
+        const uint64_t incoming = uint64_t(flags & 0x8 ? 0 : 1) + prototype.parameter_words;
         if (incoming != found->incoming) fail(offset + 2, "code ins_size does not match method parameters and receiver");
         if (check_debug_associations) {
             const auto debug = std::lower_bound(code_debug_associations.begin(), code_debug_associations.end(), offset,
@@ -956,6 +944,7 @@ private:
                 debug->parameters != prototype.parameters.size())
                 fail(debug->debug_offset, "debug parameter count does not match method prototype");
         }
+        next_code = static_cast<size_t>(found - code_items.begin()) + 1;
         return found->end;
     }
     uint32_t next_index(uint64_t& cursor, uint64_t end, uint32_t previous, uint32_t position, size_t count) const {
@@ -972,6 +961,12 @@ private:
         std::pmr::vector<std::pair<uint64_t, uint64_t>> ranges(resource);
         const auto& t = tables[5];
         facts.class_definitions.reserve(t.count);
+        if (const auto* data = find(0x2000)) {
+            // A member takes at least two bytes of class_data as a field and three as a method.
+            const uint64_t size = data->end - data->offset;
+            facts.field_definitions.reserve(static_cast<size_t>(std::min<uint64_t>(fields.size(), size / 2)));
+            facts.methods.reserve(static_cast<size_t>(std::min<uint64_t>(methods.size(), size / 3)));
+        }
         facts.method_definition_by_ref.assign(methods.size(),no_index);
         facts.field_definition_by_ref.assign(fields.size(),no_index);
         for (uint32_t i = 0; i < t.count; ++i) {

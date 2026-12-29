@@ -39,6 +39,7 @@ struct Prototype {
     explicit Prototype(std::pmr::memory_resource* resource = std::pmr::get_default_resource())
         : parameters(resource), descriptor(resource) {}
     uint32_t return_type = 0;
+    uint32_t parameter_words = 0; // Registers taken by the parameters, without a receiver.
     std::pmr::vector<uint16_t> parameters;
     std::pmr::u16string descriptor;
 };

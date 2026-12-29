@@ -74,6 +74,7 @@ struct Source {
     std::shared_ptr<EngineState> engine;
     std::pmr::vector<uint8_t> bytes;
     std::shared_ptr<const Source> physical_owner;
+    CreditResource fact_memory; // Settled once parsed; facts never grow afterwards.
     Facts facts;
     std::pmr::string digest,content,occurrence,snapshot,slot_key,role,logical,archive_digest,entry_name;
     uint32_t input_index=0,entry_index=UINT32_MAX;
@@ -82,7 +83,7 @@ struct Source {
     uint64_t borrowed_size=0;
     dmg_buffer_lease lease{};
     explicit Source(std::shared_ptr<EngineState> e):engine(std::move(e)),bytes(&engine->source_resource),
-        facts(&engine->fact_resource),digest(&engine->source_resource),content(&engine->source_resource),
+        fact_memory(engine->account,MemoryKind::facts),facts(&fact_memory),digest(&engine->source_resource),content(&engine->source_resource),
         occurrence(&engine->source_resource),snapshot(&engine->source_resource),slot_key(&engine->source_resource),
         role(&engine->source_resource),logical(&engine->source_resource),archive_digest(&engine->source_resource),entry_name(&engine->source_resource){}
     ~Source(){if(lease.release){engine->account.release_borrowed(borrowed_size);lease.release(lease.context);}}

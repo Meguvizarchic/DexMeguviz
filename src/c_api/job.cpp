@@ -63,7 +63,7 @@ void expand_worker(std::shared_ptr<JobState> job,size_t slot)noexcept{
     // check and the atomic success/aggregate commit. No batch is visible yet.
     {std::lock_guard admission(job->engine->admission);std::lock_guard lock(job->mutex);
         if(status==DMG_OK)status=guard([&]()->dmg_status{job->control.check();return DMG_OK;},&error);
-        info.total_methods=progress.total;info.visited_methods=progress.visited;info.execution_status=status==DMG_OK&&result_limit?DMG_BUDGET_EXCEEDED:status;
+        info.total_methods=progress.total;info.visited_methods=progress.visited;info.execution_status=status==DMG_OK&&result_limit?static_cast<dmg_status>(DMG_BUDGET_EXCEEDED):status;
         if(status==DMG_OK&&result_limit)info.reason=DMG_RESULT_LIMIT;
         info.candidates_count=status==DMG_OK?static_cast<uint32_t>(pending->rows.size()):0;
         finalize(info,*job->query,progress.scope_complete,progress.profile.unknown_rows,progress.scope_derived_unknown);
@@ -100,10 +100,12 @@ void publish(const std::shared_ptr<JobState>& job,ResultOwner& batch,dmg_result_
     batch->info=info;batch->info.coverage=DMG_COVERAGE_PARTIAL;batch->info.decision=DMG_NOT_APPLICABLE;
     batch->info.candidates_count=static_cast<uint32_t>(batch->rows.size());
     const auto count=batch->info.candidates_count;
+    try{
 #if defined(DMG_TEST_UNIQUE_ONE_STREAM) && defined(DMG_TEST_JOB_COMMIT_BARRIER)
-    if(reference::unique_one_stream_shape(*job->query->plan))if(const auto hook=test_unique_one_publish_barrier.load(std::memory_order_acquire))hook(4);
+        if(reference::unique_one_stream_shape(*job->query->plan))if(const auto hook=test_unique_one_publish_barrier.load(std::memory_order_acquire))hook(4);
 #endif
-    try{job->queue.push_back(std::move(batch));}
+        job->queue.push_back(std::move(batch));
+    }
     catch(const std::bad_alloc&){
 #if defined(DMG_TEST_UNIQUE_ONE_STREAM) && defined(DMG_TEST_JOB_COMMIT_BARRIER)
         test_unique_one_queue_allocation_failed.store(true,std::memory_order_release);

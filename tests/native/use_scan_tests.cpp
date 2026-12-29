@@ -201,7 +201,7 @@ int main(int argc,char** argv){try{
                 scratch_memory.limit=std::numeric_limits<size_t>::max();
                 CHECK(failed&&progress.attempted_methods>progress.visited_methods&&progress.no_body_methods==1&&scratch_memory.current==0);
             }++checks;
-            for(const auto invalid:{static_cast<UseKind>(3),static_cast<UseKind>(UINT32_MAX)}){
+            for(const auto invalid:{static_cast<UseKind>(4),static_cast<UseKind>(UINT32_MAX)}){
                 UseScanProgress progress{};bool rejected=false;
                 try{(void)collect_uses(duplicate,metadata,0,invalid,progress,&scratch_memory);}
                 catch(const UseScanError& error){CHECK(error.code==UseScanError::Code::unsupported);rejected=true;}

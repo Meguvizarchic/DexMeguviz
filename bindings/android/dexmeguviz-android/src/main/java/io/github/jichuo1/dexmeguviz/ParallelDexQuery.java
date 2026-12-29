@@ -24,6 +24,8 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 
 /** Experimental, source-ordered static queries over an explicitly trusted immutable APK. */
 public final class ParallelDexQuery {
+    /** Rules accepted in one scan; every DEX is still opened once and queried in batches of at most 32. */
+    private static final int MAX_RULES=128;
     private ParallelDexQuery() {}
     private static String nativeSlotPrefix(String sourceSlot){
         final MessageDigest digest;
@@ -94,7 +96,7 @@ public final class ParallelDexQuery {
             if(nativeSlots.put(source.slot,prefix)!=null||!prefixes.add(prefix))throw new IllegalArgumentException("duplicate or colliding source slot");
         }
         TrustedApkDexSource.Limits limits=setLimits.perInput;
-        if(rules.isEmpty()||rules.size()>64||limits.workers>16||ownedBytesPerWorker<1)
+        if(rules.isEmpty()||rules.size()>MAX_RULES||limits.workers>16||ownedBytesPerWorker<1)
             throw new IllegalArgumentException("invalid query or worker limits");
         List<Rule> ordered=Collections.unmodifiableList(new ArrayList<>(rules));List<byte[]> methodList=new ArrayList<>();int[] methodIndex=new int[ordered.size()];
         for(int i=0;i<ordered.size();i++){

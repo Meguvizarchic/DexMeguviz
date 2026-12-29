@@ -163,6 +163,7 @@ const facts::UseRecord& use_record(const Result& result,const EntityKey& key);
 class FactsCache;
 // Experimental direct method enumeration. Unsupported shapes return false
 // before touching lanes; each admitted lane retains its own result and error.
+// With more than one worker, lane memory must be thread safe.
 struct FusedMethodLane {
     const query::Plan* plan=nullptr;
     Progress* progress=nullptr;
@@ -170,7 +171,7 @@ struct FusedMethodLane {
     std::pmr::memory_resource* memory=nullptr;
     std::exception_ptr error;
 };
-bool execute_fused_methods(const DatasetView& dataset,std::span<FusedMethodLane> lanes,FactsCache* shared_facts=nullptr);
+bool execute_fused_methods(const DatasetView& dataset,std::span<FusedMethodLane> lanes,FactsCache* shared_facts=nullptr,size_t workers=1);
 Result execute(const DatasetView& dataset,const query::Plan& plan,Progress& progress,
     std::pmr::memory_resource* memory,Cancel cancel={},CandidateSink sink={},FactsCache* shared_facts=nullptr);
 }

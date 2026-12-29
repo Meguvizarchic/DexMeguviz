@@ -7,9 +7,9 @@
 以下示例中的路径由调用方替换，`--out` 必须在正式源码目录外。第一次 plan 必须使用不存在的新目录；后续 build/run 仅能复用该 runner 创建且来源、工具、审阅策略哈希未改变的 session。
 
 ```powershell
-python windows_runner.py --root <LOCAL_PATH> --cmake <LOCAL_PATH> --out <LOCAL_PATH>
-python windows_runner.py --action build --root <LOCAL_PATH> --cmake <LOCAL_PATH> --out <LOCAL_PATH> --test q09_sorted_gate --test sqlite_provisional
-python windows_runner.py --action run --root <LOCAL_PATH> --cmake <LOCAL_PATH> --out <LOCAL_PATH> --test q09_sorted_gate --test sqlite_provisional
+python windows_runner.py --root <LOCAL_PATH> --cmake C:\Tools\CMake\bin\cmake.exe --out <LOCAL_PATH>
+python windows_runner.py --action build --root <LOCAL_PATH> --cmake C:\Tools\CMake\bin\cmake.exe --out <LOCAL_PATH> --test q09_sorted_gate --test sqlite_provisional
+python windows_runner.py --action run --root <LOCAL_PATH> --cmake C:\Tools\CMake\bin\cmake.exe --out <LOCAL_PATH> --test q09_sorted_gate --test sqlite_provisional
 ```
 
 - `plan` 复制源码、现存固定语料和测试脚本，记录逐文件 SHA-256 与聚合身份。复制目录固定为 src/include/cli/adapters/cmake/third_party/tests/tools/bindings/android/tests，加顶层 CMakeLists.txt；不复制正式 build/work/docs/evidence、旧可执行文件、对象、PDB、JAR 或 Python 字节码，不重新生成语料。拒绝链接/junction，快照输入总量上限 64 MiB。
@@ -27,7 +27,7 @@ run 使用当前配置最近一次成功 build receipt；不会自动组合不�
 
 策略固定注册文件、测试源码及必要调用边界的哈希，同时限定目标、命令参数、最长时间和清理类别。`--review-policy` 只在 plan 时接受一份调用方已经审阅的新策略；它不是自动扩权或自动审核入口，修改策略不能用于绕过下述永久禁令。当前策略其余测试默认不准入；准备清单中的静态候选也不会自动变成已审。
 
-永久排除先前被过滤的 BoundedExpand/v5 fuzz 及同一 campaign 的改名、复制、重建替代；本 runner 进一步排除所有 coverage fuzz。永久排除 `<LOCAL_PATH> 及用于绕过拒绝的替身。命令/目标准入拒绝已知禁用标记；同源构建不能被解释为这些禁令的例外。旧硬编码 CLI、未审脚本、设备和真实 BIL 操作不在此入口范围。
+永久排除先前被过滤的 BoundedExpand/v5 fuzz 及同一 campaign 的改名、复制、重建替代；本 runner 进一步排除所有 coverage fuzz。永久排除 `<LOCAL_PATH>` 及用于绕过拒绝的替身。命令/目标准入拒绝已知禁用标记；同源构建不能被解释为这些禁令的例外。旧硬编码 CLI、未审脚本、设备和真实 BIL 操作不在此入口范围。
 
 ## 临时文件与日志
 

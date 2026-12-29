@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory(prefix='dmg-use-v9-') as temp:
  run=subprocess.run([sys.executable,str(gen),'--source',str(source),'--expected',str(expected),'--output',str(rebuilt)],capture_output=True,timeout=30);assert run.returncode==0,run.stderr
  for item in manifest['files']:
   assert (rebuilt/item['path']).read_bytes()==(fixtures/item['path']).read_bytes()
- assert (rebuilt/'manifest.json').read_bytes()==(fixtures/'manifest.json').read_bytes()
+ assert (rebuilt/'manifest.json').read_text(encoding='utf-8')==(fixtures/'manifest.json').read_text(encoding='utf-8')
  def query(label,stream,fixture='two-methods.dex',extra=None,args=()):
   q={'schema_version':1,'relation':{'op':'scan','relation':'invoke_sites'},'intent':'unique','max_results':100}
   if stream:q['required_capabilities']=['use_streaming']

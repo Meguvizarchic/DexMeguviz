@@ -47,6 +47,6 @@ int main(int argc,char**argv){try{CHECK(argc==2);std::filesystem::path dir(argv[
   CHECK(memory.live==0);
  }
  for(const auto bad:{"old-038.dex","bad-handle.dex","bad-type.dex","bad-register.dex","late-opcode.dex","bad-handle-two.dex","bad-type-two.dex","bad-register-two.dex"}){auto bytes=read(dir/bad);auto facts=read_metadata(bytes);Tracker mem;bool failed=false;try{auto x=facts::collect_method(bytes,facts,ordinal(facts,u"uses"),Demand::method_constants,&mem);(void)x;}catch(const DecodeError&e){CHECK(e.code==(std::string(bad)=="old-038.dex"?DecodeCode::unsupported:DecodeCode::corrupt));failed=true;}CHECK(failed&&mem.live==0);}
- {auto bytes=read(dir/"good-039.dex");auto facts=read_metadata(bytes);Tracker mem;bool unsupported=false;try{(void)facts::collect_method(bytes,facts,ordinal(facts,u"uses"),256,&mem);}catch(const DecodeError&e){CHECK(e.code==DecodeCode::unsupported);unsupported=true;}CHECK(unsupported&&mem.live==0);}
+ {auto bytes=read(dir/"good-039.dex");auto facts=read_metadata(bytes);Tracker mem;bool unsupported=false;try{(void)facts::collect_method(bytes,facts,ordinal(facts,u"uses"),1024,&mem);}catch(const DecodeError&e){CHECK(e.code==DecodeCode::unsupported);unsupported=true;}CHECK(unsupported&&mem.live==0);}
  std::cout<<"PASS method constants, budget/cancel/alloc, no-body and checked errors\n";return 0;
 }catch(const std::exception&e){std::cerr<<e.what()<<"\n";return 1;}}

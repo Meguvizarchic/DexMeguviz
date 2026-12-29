@@ -32,7 +32,7 @@ for key in ('candidate_files','aar_build_inputs'):
  assert actual_inputs[key],key
  for rel,h in actual_inputs[key].items():assert sha(root/rel)==h,(key,rel)
 for x in compiler:assert sha(Path(x['path']))==x['sha256'],x['path']
-stdlib=next(Path(x['path']) for x in compiler if x['path'].endswith('kotlin-stdlib-2.4.21.jar'));annotations=next(Path(x['path']) for x in compiler if x['path'].endswith('annotations-13.0.jar'))
+stdlib=next(Path(x['path']) for x in compiler if Path(x['path']).match('kotlin-stdlib-[0-9]*.jar'));annotations=next(Path(x['path']) for x in compiler if x['path'].endswith('annotations-13.0.jar'))
 java=a.java_home/'bin/java.exe';javac=a.java_home/'bin/javac.exe';r8=a.r8_jar.resolve();android=a.android_jar.resolve();unknown=a.unknown_dex.resolve()
 graph=root/'bindings/android/tests/jni_host/JniGraphJobTest.java';v15=root/'bindings/android/tests/jni_host/JniReflectionMethodUsesTest.java';typed=root/'bindings/android/tests/kotlin_host/KotlinTypedReflectionMethodUsesTest.kt';fixture=root/'tests/fixtures/generated/definition_catalog/definitions.dex';resource=root/'tests/fixtures/generated/multisource/resource-only.apk';uses=root/'tests/fixtures/generated/method_facts/method-uses.dex';oracle_path=root/'tools/evidence_verifier/verify.py';classfile_path=root/'bindings/android/tools/jni_classfile.py';rules_source=root/'bindings/android/dexmeguviz-android/consumer-rules.pro'
 with ZipFile(aar) as z:
