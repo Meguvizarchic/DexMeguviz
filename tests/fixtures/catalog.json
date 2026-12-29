@@ -14,6 +14,11 @@
       },
       "files": [
         {
+          "path": "generated/debug-local-boundary.dex",
+          "bytes": 480,
+          "sha256": "72ae48c940cb0ec87e860f9c0a328ce2ae3263e8110d7e47dc4f938516fa03ee"
+        },
+        {
           "path": "generated/metadata-035.dex",
           "bytes": 448,
           "sha256": "dd0e9527dda007481637b6b43393a8239635e85fa006b452092dcc064c3e456f"
@@ -42,6 +47,21 @@
           "path": "generated/minimal.dex",
           "bytes": 448,
           "sha256": "dd0e9527dda007481637b6b43393a8239635e85fa006b452092dcc064c3e456f"
+        },
+        {
+          "path": "generated/reverse-index-many.dex",
+          "bytes": 6580,
+          "sha256": "a207b35cf995e4c5c35e0482823c5fca33232558e3ffd4cd6cb6ff6332c4175f"
+        },
+        {
+          "path": "generated/reverse-join-multi-caller.dex",
+          "bytes": 496,
+          "sha256": "7efdabe3a1183bb2d4bc502de793d006fc2420ee87fc45d91b6165230dd8a14d"
+        },
+        {
+          "path": "generated/reverse-join-poly-two-proto.dex",
+          "bytes": 500,
+          "sha256": "0cf1add7e8f573531f158d9df1083ca32d338bb7b2cdad356aca873e82336f32"
         },
         {
           "path": "malformed/class-data-interior.dex",
@@ -732,12 +752,12 @@
     {
       "id": "extended",
       "generator": "generators/metadata_extended.py",
-      "generator_sha256": "d9ea4359cbf29a317ee2c5aad40d4d3a1373f1d3bd7562a71909f34f2c83af29",
+      "generator_sha256": "d2fae90189b53375e1bf2e8bb7f46e1c62bbd9914848afba52b5a1b6d328e067",
       "scope": "shared items, SLEB, type lists, code metadata and topology",
       "license": "Project-original; distribution license pending owner decision",
       "oracle": "Authored semantic model and independent byte readers; never native first-run golden",
       "oracle_files": {
-        "generated/extended/manifest.json": "2fe36d391fd8acc91f660607044ec0a768520506700b75b45f50c08c7769d99a"
+        "generated/extended/manifest.json": "6be1f5c9c2d8e77f9a8358185cbafd4856fe324dd836ce48f2518744a4134453"
       },
       "files": [
         {
@@ -766,6 +786,11 @@
           "sha256": "ebede9fc46d82616fd69d467393de8989a60922162c5aa22e286bc8f08efbf1f"
         },
         {
+          "path": "generated/extended/distant-code-items.dex",
+          "bytes": 1068,
+          "sha256": "b9c99bc85aaa1c6295a39638a18c3a1deaca1abf177bdc80631aca8ca824abc0"
+        },
+        {
           "path": "generated/extended/empty-code.dex",
           "bytes": 868,
           "sha256": "6201e92b21fcb1effd5a24c5fca0f5e2fda48ccd25d96bc4bc7e00385515de68"
@@ -774,6 +799,11 @@
           "path": "generated/extended/handler-address-oob.dex",
           "bytes": 868,
           "sha256": "a098938e3b1206d0ed9c944a47a64eea8c2bcc032115d46f0550e0d89446ac29"
+        },
+        {
+          "path": "generated/extended/handler-from-previous-code.dex",
+          "bytes": 888,
+          "sha256": "c4b51be25e25f69fef639e456c32612aae23570e99f51986ef8a0ddacc56ab34"
         },
         {
           "path": "generated/extended/handler-interior.dex",
@@ -809,6 +839,11 @@
           "path": "generated/extended/try-range-oob.dex",
           "bytes": 868,
           "sha256": "4898e2db28030c1b9a572a204fb053303f1426a6bb84d57b18b6545b1e7702d6"
+        },
+        {
+          "path": "generated/extended/two-try-items.dex",
+          "bytes": 888,
+          "sha256": "af08430def4385b4327a6176a9a1463bbb1a057651ebd15356cd420217fffdcb"
         },
         {
           "path": "generated/extended/type-list-count-high.dex",

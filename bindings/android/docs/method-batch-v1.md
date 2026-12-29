@@ -6,4 +6,6 @@
 
 每条输入最多 64 KiB，总输入最多 1 MiB；单条最多 4096 结果和 1e8 逻辑 work；全部输出候选累计最多 4096、候选 owner/name/prototype 以及来源槽/occurrence 的累计文本最多 1,048,576 UTF-16 单元。cacheBytes 为 0..16 MiB，maxCacheWork 为 0..1e8；任一为零时核心禁用共享。上限是显式复制与计费范围，不是 JVM 堆、RSS 或绝对 CPU 用量的保证。核心受控内存会在结果构造前分配并可能受预算失败；超过聚合上限时已做的工作不回滚。
 
+`MethodBatchQuery.planBatches(byte[][])` 是可选的分批建议，接受 0–256 条规则，每条最多 64 KiB，返回各批的规则下标；每批最多 32 条，每条规则恰好出现一次，能与不能融合的规则不同批，可减少重复解码。它不需要 Snapshot，只取决于规则，同一套规则可复用同一结果。无法编译的规则抛出带下标的 `MethodBatchQuery.Failure`；超过 256 条抛出 `IllegalArgumentException`。它不判断规则能否进入 `execute`。现有 `execute` 的行为不变，也不会自行调整顺序。
+
 Profile 是核心提供的缓存观察：physicalCollects 仅涵盖接入缓存的路径，不是总解码次数；cacheHits、cacheBuilds 和 cacheWorkCharged 等不能单独证明加速或与逐条执行具有相同峰值/错误顺序。支持哪些 demand/profile 共享及回退，遵循 `docs/contracts/multi-query-c-v1.md`。本候选仅经固定 Windows JNI/Kotlin 样本和类/keep/合成导出审计；未证明 Android/ART、真实 APK、所有故障或性能优势。

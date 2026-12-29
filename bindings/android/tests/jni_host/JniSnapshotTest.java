@@ -11,10 +11,9 @@ package io.github.jichuo1.dexmeguviz;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
-import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -35,8 +34,8 @@ public final class JniSnapshotTest {
     }
     public static void main(String[] args) throws Exception {
         check(args.length == 1, "fixture path required");
-        byte[] original = Files.readAllBytes(Path.of(args[0]));
-        String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(original));
+        byte[] original = Files.readAllBytes(Paths.get(args[0]));
+        String sha = String.format("%064x", new java.math.BigInteger(1, MessageDigest.getInstance("SHA-256").digest(original)));
         check(sha.equals("dd0e9527dda007481637b6b43393a8239635e85fa006b452092dcc064c3e456f"), "fixture digest");
         check(NativeEngine.abiVersion() == 1 && NativeEngine.capabilities().contains("ordered-source-set"), "ABI probes");
         byte[] input = original.clone();

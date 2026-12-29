@@ -14,7 +14,8 @@ target_compile_definitions(dmg_miniz PUBLIC MINIZ_NO_STDIO MINIZ_NO_TIME
   PRIVATE USE_EXTERNAL_MZCRC)
 set_target_properties(dmg_miniz PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
 
-# Raw-DEFLATE decoder for the fast APK scanner, ON by default since iteration294:
+# Raw-DEFLATE decoder for the fast APK scanner and, through strict_inflate.c, for
+# opening APK sources. ON by default since iteration294:
 # libdeflate's decompressor measured 1.9x tinfl on the same input, -24% on host
 # scan() and -23% device query_ms. Only the decompression half is vendored: no
 # compressor, no zlib/gzip wrappers, no adler32/crc32 (the project keeps its own
@@ -39,7 +40,8 @@ if(DMG_INFLATE_LIBDEFLATE)
     "${DMG_LIBDEFLATE_ROOT}/lib/deflate_decompress.c"
     "${DMG_LIBDEFLATE_ROOT}/lib/utils.c"
     "${DMG_LIBDEFLATE_ROOT}/lib/x86/cpu_features.c"
-    "${DMG_LIBDEFLATE_ROOT}/lib/arm/cpu_features.c")
+    "${DMG_LIBDEFLATE_ROOT}/lib/arm/cpu_features.c"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/source/archive/strict_inflate.c")
   target_include_directories(dmg_libdeflate PUBLIC "${DMG_LIBDEFLATE_ROOT}")
   # INTERFACE so consumers of src/fast/native_apk_scan.cpp compile the libdeflate
   # branch; libdeflate's own C files do not need the switch.

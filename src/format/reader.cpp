@@ -13,7 +13,9 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
+#include <cstring>
 #include <limits>
 #include <string_view>
 #include <tuple>
@@ -47,6 +49,39 @@ struct AnnotationRefList { uint32_t offset; uint32_t count; };
 struct AnnotationDirectory { uint32_t offset; uint32_t fields; uint32_t methods; uint32_t parameters; };
 struct EncodedFrame { uint32_t remaining; bool annotation; uint32_t previous_name; bool has_name; };
 
+// Where the items of one section start: a bit per possible start and the number of starts
+// before each word, so a reference finds its item without a search.
+class Starts {
+public:
+    static constexpr size_t none = std::numeric_limits<size_t>::max();
+    explicit Starts(std::pmr::memory_resource* memory) : words(memory) {}
+    void open(const Section& area, uint32_t alignment) {
+        first = area.offset;
+        step = alignment;
+        words.resize(static_cast<size_t>((area.end - area.offset) / step / 32 + 1));
+    }
+    // Items are added in address order.
+    void add(uint64_t at) {
+        const auto slot = static_cast<size_t>((at - first) / step);
+        auto& word = words[slot / 32];
+        if (!word.bits) word.before = count;
+        word.bits |= uint32_t{1} << (slot % 32);
+        ++count;
+    }
+    size_t find(uint32_t at) const {
+        if (at < first || (at - first) % step) return none;
+        const size_t slot = (at - first) / step;
+        if (slot / 32 >= words.size()) return none;
+        const auto& word = words[slot / 32];
+        const uint32_t bit = uint32_t{1} << (slot % 32);
+        return word.bits & bit ? word.before + static_cast<size_t>(std::popcount(word.bits & (bit - 1))) : none;
+    }
+private:
+    struct Word { uint32_t bits = 0, before = 0; };
+    std::pmr::vector<Word> words;
+    uint32_t first = 0, step = 1, count = 0;
+};
+
 class Reader {
 public:
     explicit Reader(std::span<const uint8_t> input, std::pmr::memory_resource* resource, bool validate_debug_associations = false,uint32_t logical_header=UINT32_MAX,std::span<const dex041::Header> container_headers={})
@@ -54,7 +89,9 @@ public:
           types(resource), protos(resource), fields(resource), methods(resource),
           type_lists(resource), code_items(resource), encoded_arrays(resource), annotation_items(resource),
           annotation_sets(resource), annotation_ref_lists(resource), annotation_directories(resource), debug_items(resource),
-          debug_associations(resource), code_debug_associations(resource), check_debug_associations(validate_debug_associations),experimental041(logical_header!=UINT32_MAX),header_offset(logical_header==UINT32_MAX?0:logical_header),headers(container_headers) {}
+          debug_associations(resource), code_debug_associations(resource),
+          type_list_starts(resource), annotation_starts(resource), set_starts(resource), debug_starts(resource), code_starts(resource),
+          member_names(resource), kinds(resource), check_debug_associations(validate_debug_associations),experimental041(logical_header!=UINT32_MAX),header_offset(logical_header==UINT32_MAX?0:logical_header),headers(container_headers) {}
 
     Facts run() {
         header();
@@ -100,12 +137,14 @@ private:
     std::pmr::vector<uint32_t> debug_items;
     std::pmr::vector<DebugInfoItem> debug_associations;
     std::pmr::vector<CodeDebugItem> code_debug_associations;
+    Starts type_list_starts, annotation_starts, set_starts, debug_starts, code_starts;
+    std::pmr::vector<uint8_t> member_names; // By string: 0 not checked yet, otherwise a NameState.
+    std::pmr::vector<char16_t> kinds; // By type: the first unit of its descriptor.
     bool check_debug_associations;
     bool experimental041;uint32_t header_offset;std::span<const dex041::Header> headers;
     uint64_t text_units = 0;
     uint64_t list_items = 0;
     uint32_t data_offset = 0;
-    size_t next_code = 0;
 
     [[noreturn]] void fail(uint64_t at, const char* message) const {
         throw ReadError(ReadCode::corrupt, at, message);
@@ -114,14 +153,17 @@ private:
         throw ReadError(ReadCode::unsupported, at, message);
     }
     void range(uint64_t at, uint64_t count, uint64_t width, uint64_t end) const {
-        if ((experimental041&&at<header_offset)||end > bytes.size() || at > end || width == 0 || count > (end - at) / width)
+        if (end > bytes.size() || at > end || width == 0 || count > (end - at) / width)
             fail(at, "range exceeds the containing section");
-        if(experimental041&&count){
-            const uint64_t stop=at+count*width;
+        if (experimental041) range041(at, count * width);
+    }
+    void range041(uint64_t at, uint64_t size) const {
+        if (at < header_offset) fail(at, "range exceeds the containing section");
+        if (size) {
+            const uint64_t stop = at + size;
             auto next=std::lower_bound(headers.begin(),headers.end(),at,[](const auto& h,uint64_t value){return uint64_t(h.offset)+120<=value;});
             for(;next!=headers.end()&&next->offset<stop;++next)if(next->offset!=header_offset)fail(at,"041 data overlaps another logical header");
         }
-
     }
     void range(uint64_t at, uint64_t count, uint64_t width = 1) const {
         range(at, count, width, bytes.size());
@@ -151,7 +193,9 @@ private:
         return it == sections.end() ? nullptr : &*it;
     }
     const Section& section(uint16_t type, uint64_t at, uint64_t size = 1) const {
-        const auto* item = find(type);
+        return inside(find(type), at, size);
+    }
+    const Section& inside(const Section* item, uint64_t at, uint64_t size = 1) const {
         if (!item || at < item->offset) fail(at, "offset does not reference the required mapped section");
         range(at, size, 1, item->end);
         return *item;
@@ -163,7 +207,8 @@ private:
         if (at % 4 != 0) fail(at, "required four-byte alignment is missing");
     }
     uint32_t uleb(uint64_t& cursor, uint64_t end) const {
-        const auto begin=cursor;const auto value=detail::read_uleb32(bytes,cursor,end);range(begin,cursor-begin,1,end);return value;
+        if (cursor < end && end <= bytes.size() && !experimental041 && bytes[cursor] < 0x80) return bytes[cursor++];
+        const auto begin=cursor;const auto value=detail::read_uleb32(bytes,cursor,end);if(!experimental041)return value;range(begin,cursor-begin,1,end);return value;
     }
     void padding(uint64_t begin, uint64_t end) const {
         range(begin, end >= begin ? end - begin : std::numeric_limits<uint64_t>::max());
@@ -311,7 +356,7 @@ private:
         }
     }
     void encoded_values(uint64_t& cursor, uint64_t end, uint32_t count, bool top_annotation,
-                        std::pmr::vector<EncodedFrame>& stack, std::pmr::vector<uint8_t>& annotation_name_validity,
+                        std::pmr::vector<EncodedFrame>& stack,
                         std::array<uint8_t, 3>* first_types = nullptr) {
         constexpr size_t max_depth = 1024;
         stack.clear();
@@ -324,10 +369,7 @@ private:
                 const uint64_t at = cursor;
                 const auto name = uleb(cursor, end);
                 index(name, strings.size(), at);
-                if (annotation_name_validity.empty()) annotation_name_validity.resize(strings.size(), 0);
-                auto& validity = annotation_name_validity[name];
-                if (validity == 0) validity = member_name(strings[name]) ? 1 : 2;
-                if (validity == 2) fail(at, "invalid annotation element name");
+                if (!member_string(name)) fail(at, "invalid annotation element name");
                 if (frame.has_name && name <= frame.previous_name)
                     fail(at, "annotation element names are not strictly ordered");
                 frame.previous_name = name;
@@ -359,7 +401,7 @@ private:
                     const uint64_t type_at = cursor;
                     const auto type_id = uleb(cursor, end);
                     index(type_id, types.size(), type_at);
-                    if (type(type_id).empty() || type(type_id).front() != u'L')
+                    if (kind(type_id) != u'L')
                         fail(type_at, "annotation type must be a class");
                 }
                 const uint64_t count_at = cursor;
@@ -396,7 +438,6 @@ private:
         const auto* area = find(0x2005);
         if (!area) return;
         std::pmr::vector<EncodedFrame> stack(resource);
-        std::pmr::vector<uint8_t> annotation_name_validity(resource);
         encoded_arrays.reserve(area->count);
         uint64_t cursor = area->offset;
         for (uint32_t item = 0; item < area->count; ++item) {
@@ -404,32 +445,39 @@ private:
             const auto count = uleb(cursor, area->end);
             charge_items(count, start);
             EncodedArrayItem array{static_cast<uint32_t>(start), count, {}};
-            encoded_values(cursor, area->end, count, false, stack, annotation_name_validity, &array.first_types);
+            encoded_values(cursor, area->end, count, false, stack, &array.first_types);
             encoded_arrays.push_back(array);
         }
         finish_section(*area, cursor);
     }
-    const EncodedArrayItem& encoded_array(uint32_t offset) const {
-        const auto found = std::lower_bound(encoded_arrays.begin(), encoded_arrays.end(), offset,
-            [](const EncodedArrayItem& item, uint32_t key) { return item.offset < key; });
-        if (found == encoded_arrays.end() || found->offset != offset)
-            fail(offset, "offset does not reference an encoded array item start");
-        return *found;
+    template <typename T>
+    static const T* item_at(const std::pmr::vector<T>& items, uint32_t offset, const Starts& starts) {
+        const auto position = starts.find(offset);
+        return position == Starts::none ? nullptr : &items[position];
     }
     template <typename T>
-    const T& annotation_at(const std::pmr::vector<T>& items, uint32_t offset) const {
+    static const T* item_at(const std::pmr::vector<T>& items, uint32_t offset) {
         const auto found = std::lower_bound(items.begin(), items.end(), offset,
             [](const T& item, uint32_t key) { return item.offset < key; });
-        if (found == items.end() || found->offset != offset)
-            fail(offset, "annotation offset does not reference an item start");
+        return found == items.end() || found->offset != offset ? nullptr : &*found;
+    }
+    const EncodedArrayItem& encoded_array(uint32_t offset) const {
+        const auto* found = item_at(encoded_arrays, offset);
+        if (!found) fail(offset, "offset does not reference an encoded array item start");
+        return *found;
+    }
+    template <typename T, typename... Index>
+    const T& annotation_at(const std::pmr::vector<T>& items, uint32_t offset, const Index&... starts) const {
+        const auto* found = item_at(items, offset, starts...);
+        if (!found) fail(offset, "annotation offset does not reference an item start");
         return *found;
     }
     void index_annotations() {
         if (const auto* area = find(0x2004)) {
             std::pmr::vector<EncodedFrame> stack(resource);
-            std::pmr::vector<uint8_t> annotation_name_validity(resource);
             uint64_t cursor = area->offset;
             annotation_items.reserve(area->count);
+            annotation_starts.open(*area, 1);
             for (uint32_t i = 0; i < area->count; ++i) {
                 const auto start = cursor;
                 range(cursor, 1, 1, area->end);
@@ -437,19 +485,21 @@ private:
                 const auto type_at = cursor;
                 const auto type_id = uleb(cursor, area->end);
                 index(type_id, types.size(), type_at);
-                if (type(type_id).empty() || type(type_id).front() != u'L')
+                if (kind(type_id) != u'L')
                     fail(type_at, "annotation type must be a class");
                 const auto count_at = cursor;
                 const auto count = uleb(cursor, area->end);
                 charge_items(count, count_at);
-                encoded_values(cursor, area->end, count, true, stack, annotation_name_validity);
+                encoded_values(cursor, area->end, count, true, stack);
                 annotation_items.push_back({static_cast<uint32_t>(start), type_id});
+                annotation_starts.add(start);
             }
             finish_annotation_section(*area, cursor);
         }
         if (const auto* area = find(0x1003)) {
             uint64_t cursor = area->offset;
             annotation_sets.reserve(area->count);
+            set_starts.open(*area, 4);
             for (uint32_t i = 0; i < area->count; ++i) {
                 cursor = align_item(cursor, *area);
                 const auto start = cursor;
@@ -459,11 +509,12 @@ private:
                 charge_items(count, start);
                 uint32_t previous = 0;
                 for (uint32_t j = 0; j < count; ++j, cursor += 4) {
-                    const auto& item = annotation_at(annotation_items, u32(cursor));
+                    const auto& item = annotation_at(annotation_items, u32(cursor), annotation_starts);
                     if (j && item.type <= previous) fail(cursor, "annotation types are not strictly ordered");
                     previous = item.type;
                 }
                 annotation_sets.push_back({static_cast<uint32_t>(start)});
+                set_starts.add(start);
             }
             finish_annotation_section(*area, cursor);
         }
@@ -479,7 +530,7 @@ private:
                 charge_items(count, start);
                 for (uint32_t j = 0; j < count; ++j, cursor += 4) {
                     const auto offset = u32(cursor);
-                    if (offset) (void)annotation_at(annotation_sets, offset);
+                    if (offset) (void)annotation_at(annotation_sets, offset, set_starts);
                 }
                 annotation_ref_lists.push_back({static_cast<uint32_t>(start), count});
             }
@@ -498,7 +549,7 @@ private:
                 const uint64_t total = uint64_t(counts[0]) + counts[1] + counts[2];
                 range(cursor, total, 8, area->end);
                 charge_items(total, start);
-                if (class_set) (void)annotation_at(annotation_sets, class_set);
+                if (class_set) (void)annotation_at(annotation_sets, class_set, set_starts);
                 for (size_t group = 0; group < counts.size(); ++group) {
                     uint32_t previous = 0;
                     for (uint32_t j = 0; j < counts[group]; ++j, cursor += 8) {
@@ -507,7 +558,7 @@ private:
                         if (j && id <= previous) fail(cursor, "annotation members are not strictly ordered");
                         previous = id;
                         if (group == 2) (void)annotation_at(annotation_ref_lists, offset);
-                        else (void)annotation_at(annotation_sets, offset);
+                        else (void)annotation_at(annotation_sets, offset, set_starts);
                     }
                 }
                 annotation_directories.push_back({static_cast<uint32_t>(start), counts[0], counts[1], counts[2]});
@@ -579,6 +630,10 @@ private:
         // count + 1 bytes are known to be readable, so the ASCII prefix needs no further checks.
         const auto* const encoded = bytes.data() + cursor;
         uint32_t ascii = 0;
+        for (uint64_t word; count - ascii >= sizeof(word); ascii += sizeof(word)) {
+            std::memcpy(&word, encoded + ascii, sizeof(word));
+            if (((word - 0x0101010101010101u) | word) & 0x8080808080808080u) break; // A zero or non-ASCII byte.
+        }
         while (ascii < count && encoded[ascii] >= 1 && encoded[ascii] <= 0x7f) ++ascii;
         value.resize(ascii);
         std::copy_n(encoded, ascii, value.data());
@@ -629,14 +684,14 @@ private:
         ranges.reserve(table.count);
         for (uint32_t i = 0; i < table.count; ++i) {
             const uint64_t offset = u32(uint64_t(table.offset) + uint64_t(i) * 4);
-            const auto& area = section(0x2002, offset);
+            const auto& area = inside(data, offset);
             uint64_t cursor = offset;
             auto value = string_data(cursor, area);
             if (!strings.empty() && strings.back() >= value) fail(offset, "string IDs are not strictly ordered by UTF-16 units");
             strings.push_back(std::move(value));
             ranges.emplace_back(offset, cursor);
         }
-        std::sort(ranges.begin(), ranges.end());
+        if (!std::is_sorted(ranges.begin(), ranges.end())) std::sort(ranges.begin(), ranges.end());
         if (!ranges.empty() && ranges.front().first != data->offset)
             fail(ranges.front().first, "string IDs omit the first mapped string_data item");
         for (size_t i = 1; i < ranges.size(); ++i)
@@ -647,9 +702,21 @@ private:
     bool simple_name(std::u16string_view value) const {return dex_names::simple_name(value,facts.dex_version);}
     bool member_name(std::u16string_view value) const {return dex_names::member_name(value,facts.dex_version);}
     bool descriptor(std::u16string_view value) const {return dex_names::descriptor(value,facts.dex_version);}
+    enum NameState : uint8_t { name_plain = 1, name_invalid, name_init, name_clinit };
+    // Many members share a name, so each string is checked once.
+    bool member_string(uint32_t name) {
+        if (member_names.empty()) member_names.resize(strings.size(), 0);
+        auto& state = member_names[name];
+        if (!state) {
+            const std::u16string_view value = strings[name];
+            state = !member_name(value) ? name_invalid : value == u"<init>" ? name_init : value == u"<clinit>" ? name_clinit : name_plain;
+        }
+        return state != name_invalid;
+    }
     void read_types() {
         const auto& t = tables[1];
         types.reserve(t.count);
+        kinds.reserve(t.count);
         for (uint32_t i = 0; i < t.count; ++i) {
             const uint64_t at = uint64_t(t.offset) + uint64_t(i) * 4;
             const auto string_index = u32(at);
@@ -657,13 +724,17 @@ private:
             if (!types.empty() && types.back() >= string_index) fail(at, "type IDs are not strictly ordered");
             if (!descriptor(strings[string_index])) fail(at, "invalid type descriptor");
             types.push_back(string_index);
+            kinds.push_back(strings[string_index][0]);
         }
     }
     const std::pmr::u16string& type(uint32_t id) const { return strings[types[id]]; }
+    // Descriptors are valid, so the first unit alone tells primitives, classes and arrays apart.
+    char16_t kind(uint32_t id) const { return kinds[id]; }
     void index_type_lists() {
         const auto* area = find(0x1001);
         if (!area) return;
         type_lists.reserve(area->count);
+        type_list_starts.open(*area, 4);
         uint64_t cursor = area->offset;
         for (uint32_t item = 0; item < area->count; ++item) {
             cursor = align_item(cursor, *area);
@@ -677,37 +748,29 @@ private:
                 const uint64_t at = cursor + uint64_t(i) * 2;
                 const auto id = u16(at);
                 index(id, types.size(), at);
-                if (type(id) == u"V") fail(at, "void is not valid in a type list");
+                if (kind(id) == u'V') fail(at, "void is not valid in a type list");
             }
             cursor += uint64_t(count) * 2;
             type_lists.push_back({offset, count});
+            type_list_starts.add(offset);
         }
         finish_section(*area, cursor);
     }
     std::pmr::vector<uint16_t> type_list(uint32_t offset) {
         if (offset == 0) return std::pmr::vector<uint16_t>(resource);
-        const auto found = std::lower_bound(type_lists.begin(), type_lists.end(), offset,
-            [](const TypeListItem& item, uint32_t key) { return item.offset < key; });
-        if (found == type_lists.end() || found->offset != offset)
-            fail(offset, "type_list reference is not an indexed item start");
+        const auto* found = item_at(type_lists, offset, type_list_starts);
+        if (!found) fail(offset, "type_list reference is not an indexed item start");
         const auto count = found->count;
         charge_items(count, offset);
         std::pmr::vector<uint16_t> result(resource);
-        result.reserve(count);
-        for (uint32_t i = 0; i < count; ++i) {
-            const uint64_t at = uint64_t(offset) + 4 + uint64_t(i) * 2;
-            const auto id = u16(at);
-            index(id, types.size(), at);
-            if (type(id) == u"V") fail(at, "void is not valid in a type list");
-            result.push_back(id);
-        }
+        result.resize(count);
+        // Every entry was checked when the list was indexed.
+        const auto* const entries = bytes.data() + offset + 4;
+        for (uint32_t i = 0; i < count; ++i)
+            result[i] = static_cast<uint16_t>(entries[size_t{i} * 2] | (entries[size_t{i} * 2 + 1] << 8));
         return result;
     }
-    static char16_t short_type(const std::pmr::u16string& value) { return value[0] == u'[' ? u'L' : value[0]; }
-    void append(std::pmr::u16string& target, std::u16string_view value, uint64_t at) {
-        charge_text(value.size(), at);
-        target.append(value);
-    }
+    char16_t short_type(uint32_t id) const { return kind(id) == u'[' ? u'L' : kind(id); }
     void read_protos() {
         const auto& t = tables[2];
         protos.reserve(t.count);
@@ -719,15 +782,23 @@ private:
             p.return_type = result;
             p.parameters = type_list(u32(at + 8));
             const auto& s = strings[shorty];
-            if (s.size() != p.parameters.size() + 1 || s[0] != short_type(type(result))) fail(at, "shorty does not match the prototype");
-            append(p.descriptor, u"(", at);
+            if (s.size() != p.parameters.size() + 1 || s[0] != short_type(result)) fail(at, "shorty does not match the prototype");
+            // The whole descriptor is checked and charged first, then allocated once.
+            size_t units = 2 + type(result).size();
+            charge_text(1, at);
             for (size_t j = 0; j < p.parameters.size(); ++j) {
-                const auto& parameter = type(p.parameters[j]);
+                const auto parameter = p.parameters[j];
                 if (s[j + 1] != short_type(parameter)) fail(at, "shorty parameter mismatch");
-                append(p.descriptor, parameter, at);
-                p.parameter_words += parameter == u"J" || parameter == u"D" ? 2 : 1;
+                const auto size = type(parameter).size();
+                charge_text(size, at);
+                units += size;
+                p.parameter_words += kind(parameter) == u'J' || kind(parameter) == u'D' ? 2 : 1;
             }
-            append(p.descriptor, u")", at); append(p.descriptor, type(result), at);
+            charge_text(1, at); charge_text(type(result).size(), at);
+            p.descriptor.reserve(units);
+            p.descriptor.push_back(u'(');
+            for (const auto parameter : p.parameters) p.descriptor.append(type(parameter));
+            p.descriptor.push_back(u')'); p.descriptor.append(type(result));
             if (!protos.empty()) {
                 const auto& previous = protos.back();
                 if (previous.return_type > p.return_type || (previous.return_type == p.return_type && previous.parameters >= p.parameters))
@@ -745,11 +816,10 @@ private:
             index(ref.owner, types.size(), at);
             index(ref.type, method ? protos.size() : types.size(), at + 2);
             index(ref.name, strings.size(), at + 4);
-            const auto owner_kind = type(ref.owner)[0];
+            const auto owner_kind = kind(ref.owner);
             if (owner_kind != u'L' && !(method && owner_kind == u'[')) fail(at, "member owner has an invalid type");
-            if (!method && type(ref.type) == u"V") fail(at + 2, "field type cannot be void");
-            const auto& name = strings[ref.name];
-            if (!member_name(name)) fail(at + 4, "invalid member name");
+            if (!method && kind(ref.type) == u'V') fail(at + 2, "field type cannot be void");
+            if (!member_string(ref.name)) fail(at + 4, "invalid member name");
             if (!result.empty()) {
                 const auto& prev = result.back();
                 if (std::tie(prev.owner, prev.name, prev.type) >= std::tie(ref.owner, ref.name, ref.type)) fail(at, "member IDs are not strictly ordered");
@@ -761,6 +831,7 @@ private:
         const auto* area = find(0x2003);
         if (!area) return;
         debug_items.reserve(area->count);
+        debug_starts.open(*area, 1);
         if (check_debug_associations) debug_associations.reserve(area->count);
         uint64_t cursor = area->offset;
         auto optional_index = [&](uint64_t bound) {
@@ -771,6 +842,7 @@ private:
         for (uint32_t item = 0; item < area->count; ++item) {
             const auto start = cursor;
             debug_items.push_back(static_cast<uint32_t>(start));
+            debug_starts.add(start);
             const auto line_at = cursor;
             const auto line_start = uleb(cursor, area->end);
             const auto parameters_at = cursor;
@@ -833,17 +905,17 @@ private:
         padding(cursor, area->end);
     }
     const DebugInfoItem& debug_info(uint32_t offset, uint64_t reference_at) const {
-        const auto found = std::lower_bound(debug_associations.begin(), debug_associations.end(), offset,
-            [](const DebugInfoItem& item, uint32_t key) { return item.offset < key; });
-        if (found == debug_associations.end() || found->offset != offset)
-            fail(reference_at, "debug offset is not an indexed debug_info_item start");
+        const auto* found = item_at(debug_associations, offset, debug_starts);
+        if (!found) fail(reference_at, "debug offset is not an indexed debug_info_item start");
         return *found;
     }
     void index_code_items() {
         const auto* area = find(0x2001);
         if (!area) return;
         code_items.reserve(area->count);
+        code_starts.open(*area, 4);
         uint64_t cursor = area->offset;
+        std::pmr::vector<uint32_t> handler_offsets(resource);
         for (uint32_t item = 0; item < area->count; ++item) {
             cursor = align_item(cursor, *area);
             range(cursor, 16, 1, area->end);
@@ -851,7 +923,7 @@ private:
             const auto registers = u16(cursor), incoming = u16(cursor + 2), tries = u16(cursor + 6);
             const auto debug_offset = u32(cursor + 8), units = u32(cursor + 12);
             if (incoming > registers) fail(cursor, "incoming registers exceed total registers");
-            if (debug_offset != 0 && !std::binary_search(debug_items.begin(), debug_items.end(), debug_offset))
+            if (debug_offset != 0 && debug_starts.find(debug_offset) == Starts::none)
                 fail(cursor + 8, "debug offset is not an indexed debug_info_item start");
             uint32_t debug_parameters = 0;
             if (debug_offset != 0 && check_debug_associations) {
@@ -878,7 +950,7 @@ private:
                 if (handler_count == 0) fail(handler_base, "try blocks have no catch handlers");
                 range(cursor, handler_count, 2, area->end);
                 charge_items(handler_count, handler_base);
-                std::pmr::vector<uint32_t> handler_offsets(resource);
+                handler_offsets.clear();
                 handler_offsets.reserve(handler_count);
                 for (uint32_t h = 0; h < handler_count; ++h) {
                     handler_offsets.push_back(static_cast<uint32_t>(cursor - handler_base));
@@ -891,7 +963,7 @@ private:
                         const uint64_t pair_at = cursor;
                         const auto caught = uleb(cursor, area->end), address = uleb(cursor, area->end);
                         index(caught, types.size(), pair_at);
-                        if (type(caught)[0] != u'L') fail(pair_at, "catch type must be a class");
+                        if (kind(caught) != u'L') fail(pair_at, "catch type must be a class");
                         if (address >= units) fail(pair_at, "catch handler address exceeds instruction array");
                     }
                     if (signed_count <= 0) {
@@ -912,6 +984,7 @@ private:
                 }
             }
             code_items.push_back({offset, registers, incoming, units, static_cast<uint32_t>(cursor)});
+            code_starts.add(offset);
             if (debug_offset && check_debug_associations)
                 code_debug_associations.push_back({offset, debug_offset, debug_parameters});
         }
@@ -928,13 +1001,8 @@ private:
         // Opcode decoding and PC instruction-boundary validation remain separate capabilities.
     }
     uint32_t code(uint32_t offset, const Prototype& prototype, uint32_t flags) {
-        // Methods usually refer to code items in file order.
-        auto found = code_items.begin() + static_cast<std::ptrdiff_t>(next_code);
-        if (found == code_items.end() || found->offset != offset)
-            found = std::lower_bound(code_items.begin(), code_items.end(), offset,
-                [](const CodeItem& item, uint32_t key) { return item.offset < key; });
-        if (found == code_items.end() || found->offset != offset)
-            fail(offset, "code reference is not an indexed code_item start");
+        const auto* found = item_at(code_items, offset, code_starts);
+        if (!found) fail(offset, "code reference is not an indexed code_item start");
         const uint64_t incoming = uint64_t(flags & 0x8 ? 0 : 1) + prototype.parameter_words;
         if (incoming != found->incoming) fail(offset + 2, "code ins_size does not match method parameters and receiver");
         if (check_debug_associations) {
@@ -944,7 +1012,6 @@ private:
                 debug->parameters != prototype.parameters.size())
                 fail(debug->debug_offset, "debug parameter count does not match method prototype");
         }
-        next_code = static_cast<size_t>(found - code_items.begin()) + 1;
         return found->end;
     }
     uint32_t next_index(uint64_t& cursor, uint64_t end, uint32_t previous, uint32_t position, size_t count) const {
@@ -961,9 +1028,10 @@ private:
         std::pmr::vector<std::pair<uint64_t, uint64_t>> ranges(resource);
         const auto& t = tables[5];
         facts.class_definitions.reserve(t.count);
-        if (const auto* data = find(0x2000)) {
+        const auto* class_data = find(0x2000);
+        if (class_data) {
             // A member takes at least two bytes of class_data as a field and three as a method.
-            const uint64_t size = data->end - data->offset;
+            const uint64_t size = class_data->end - class_data->offset;
             facts.field_definitions.reserve(static_cast<size_t>(std::min<uint64_t>(fields.size(), size / 2)));
             facts.methods.reserve(static_cast<size_t>(std::min<uint64_t>(methods.size(), size / 3)));
         }
@@ -973,26 +1041,27 @@ private:
             const uint64_t at = uint64_t(t.offset) + uint64_t(i) * 32;
             const auto owner = u32(at);
             index(owner, types.size(), at);
-            if (type(owner)[0] != u'L' || class_positions[owner] != no_index)
+            if (kind(owner) != u'L' || class_positions[owner] != no_index)
                 fail(at, "invalid or duplicate class definition");
             class_positions[owner] = i;
         }
+        std::pmr::vector<uint16_t> checked_interfaces(resource);
         for (uint32_t i = 0; i < t.count; ++i) {
             const uint64_t at = uint64_t(t.offset) + uint64_t(i) * 32;
             const auto owner = u32(at), parent = u32(at + 8), source = u32(at + 16);
             index(owner, types.size(), at);
             if (parent != no_index) {
                 index(parent, types.size(), at + 8);
-                if (parent == owner || type(parent)[0] != u'L') fail(at + 8, "invalid superclass reference");
+                if (parent == owner || kind(parent) != u'L') fail(at + 8, "invalid superclass reference");
                 if (class_positions[parent] != no_index && class_positions[parent] >= i)
                     fail(at + 8, "defined superclass must precede its subclass");
             }
             if (source != no_index) index(source, strings.size(), at + 16);
             auto interfaces = type_list(u32(at + 12));
-            std::pmr::vector<uint16_t> checked_interfaces(interfaces, resource);
+            checked_interfaces.assign(interfaces.begin(), interfaces.end());
             std::sort(checked_interfaces.begin(), checked_interfaces.end());
             for (size_t j = 0; j < checked_interfaces.size(); ++j) {
-                if (type(checked_interfaces[j])[0] != u'L' || checked_interfaces[j] == owner || (j && checked_interfaces[j - 1] >= checked_interfaces[j]))
+                if (kind(checked_interfaces[j]) != u'L' || checked_interfaces[j] == owner || (j && checked_interfaces[j - 1] >= checked_interfaces[j]))
                     fail(at + 12, "invalid or duplicate interface reference");
                 if (class_positions[checked_interfaces[j]] != no_index && class_positions[checked_interfaces[j]] >= i)
                     fail(at + 12, "defined interface must precede its implementing class");
@@ -1014,7 +1083,7 @@ private:
                 if (initial_values && initial_values->count) fail(values, "static values exceed static field count");
                 continue;
             }
-            const auto& area = section(0x2000, data, 4);
+            const auto& area = inside(class_data, data, 4);
             uint64_t cursor = data;
             std::array<uint32_t, 4> sizes{};
             for (auto& size : sizes) size = uleb(cursor, area.end);
@@ -1059,12 +1128,13 @@ private:
                     const auto& owner_name = type(ref.owner);
                     const auto& name = strings[ref.name];
                     const auto& signature = protos[ref.type];
-                    const bool initializer = name == u"<init>" || name == u"<clinit>";
+                    const auto name_state = member_names[ref.name];
+                    const bool class_initializer = name_state == name_clinit, initializer = class_initializer || name_state == name_init;
                     if (initializer != ((flags & 0x10000) != 0)) fail(declaration, "constructor flag disagrees with method name");
                     if (initializer) {
-                        if (no_body || type(signature.return_type) != u"V") fail(declaration, "initializer must have code and return void");
-                        if ((name == u"<clinit>") != ((flags & 0x8) != 0)) fail(declaration, "initializer static flag mismatch");
-                        if (name == u"<clinit>" && !signature.parameters.empty()) fail(declaration, "class initializer must have no parameters");
+                        if (no_body || kind(signature.return_type) != u'V') fail(declaration, "initializer must have code and return void");
+                        if (class_initializer != ((flags & 0x8) != 0)) fail(declaration, "initializer static flag mismatch");
+                        if (class_initializer && !signature.parameters.empty()) fail(declaration, "class initializer must have no parameters");
                     }
                     if ((flags & 0x400) && (flags & (0x2 | 0x8 | 0x10 | 0x20 | 0x800)))
                         fail(declaration, "abstract method has incompatible access flags");
@@ -1077,8 +1147,7 @@ private:
             }
             ranges.emplace_back(data, cursor);
         }
-        std::sort(ranges.begin(), ranges.end());
-        const auto* class_data = find(0x2000);
+        if (!std::is_sorted(ranges.begin(), ranges.end())) std::sort(ranges.begin(), ranges.end());
         if ((class_data && class_data->count != ranges.size()) || (!class_data && !ranges.empty()))
             fail(t.offset, "class_data map count does not match referenced definitions");
         if (!ranges.empty() && ranges.front().first != class_data->offset)

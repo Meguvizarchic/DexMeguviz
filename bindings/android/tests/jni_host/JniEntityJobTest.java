@@ -10,7 +10,7 @@ package io.github.jichuo1.dexmeguviz;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Objects;
 
@@ -44,7 +44,7 @@ public final class JniEntityJobTest {
               Objects.equals(a.occurrenceId,b.occurrenceId),"entity batch differs from synchronous row");
     }
     public static void main(String[] args)throws Exception {
-        byte[] dex=Files.readAllBytes(Path.of(args[0])),resource=Files.readAllBytes(Path.of(args[1]));
+        byte[] dex=Files.readAllBytes(Paths.get(args[0])),resource=Files.readAllBytes(Paths.get(args[1]));
         String[] relations={"method_defs","class_defs","field_defs","method_refs","field_refs","string_values","type_refs"};
         NativeEngine.EntityCandidate kept=null;
         try(var snap=NativeEngine.openRawDexSet(new byte[][]{dex,dex},new String[]{"a","b"})){

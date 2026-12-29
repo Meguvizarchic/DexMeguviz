@@ -10,7 +10,7 @@ package io.github.jichuo1.dexmeguviz;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.lang.reflect.InvocationTargetException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -22,7 +22,7 @@ public final class JniQueryTest {
     private static String q(String intent,String name){return "{\"schema_version\":1,\"relation\":\"method_defs\",\"where\":{\"name\":\""+name+"\"},\"intent\":\""+intent+"\"}";}
     private static void failure(int status,Runnable work){try{work.run();throw new AssertionError("expected status "+status);}catch(NativeEngine.NativeFailure e){check(e.status==status,"status "+e.status);}}
     public static void main(String[] args)throws Exception{
-        byte[] dex=Files.readAllBytes(Path.of(args[0]));
+        byte[] dex=Files.readAllBytes(Paths.get(args[0]));
         NativeEngine.QueryResult copied;
         try(NativeEngine.Snapshot snapshot=NativeEngine.openRawDex(dex,"query")){
             copied=snapshot.queryMethods(json(q("unique","locate")));

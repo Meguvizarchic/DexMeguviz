@@ -77,3 +77,68 @@ jobs:
           python tools/ci/run_jni_host.py
           bindings/android/dexmeguviz-android/build/outputs/aar/dexmeguviz-android-release.aar
           build/jni "$RUNNER_TEMP/jni-host"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: aar
+          path: bindings/android/dexmeguviz-android/build/outputs/aar/dexmeguviz-android-release.aar
+          if-no-files-found: error
+          retention-days: 7
+
+  # The Android 11 Google APIs image translates ARM code, so the libraries of the AAR itself are run.
+  # Correctness only: timings under translation say nothing about a phone.
+  art:
+    name: art-emulator
+    needs: aar
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUTF8: "1"
+      SYSTEM_IMAGE: "system-images;android-30;google_apis;x86_64"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v8
+        with:
+          name: aar
+          path: ${{ runner.temp }}/aar
+      - name: Rebuild fixtures
+        run: python tools/ci/build_fixtures.py
+      - name: Install the emulator
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          # avdmanager and the emulator do not agree on the default directory.
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          (yes || true) | "$tools/sdkmanager" --install emulator platform-tools "$SYSTEM_IMAGE" > "$RUNNER_TEMP/sdkmanager.log" ||
+            { tail -50 "$RUNNER_TEMP/sdkmanager.log"; exit 1; }
+          echo no | "$tools/avdmanager" create avd --name art --package "$SYSTEM_IMAGE" --device pixel_4
+      - name: Start the emulator
+        run: |
+          nohup "$ANDROID_HOME/emulator/emulator" -avd art -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -memory 4096 -cores 4 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator=$!
+          while [ $SECONDS -lt 600 ] && kill -0 $emulator; do
+            booted=$(timeout 20 "$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') || true
+            [ "$booted" = 1 ] && exit 0
+            sleep 3
+          done
+          tail -50 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Run the JNI tests on ART
+        run: >-
+          python tools/ci/run_art_suite.py "$RUNNER_TEMP/aar/dexmeguviz-android-release.aar"
+          "$RUNNER_TEMP/art" arm64-v8a armeabi-v7a
+      - name: Show the emulator log
+        if: failure()
+        run: tail -100 "$RUNNER_TEMP/emulator.log"

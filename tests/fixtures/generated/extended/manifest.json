@@ -63,6 +63,27 @@
       "reason": "Shared parameter/interface lists and shared code item; valid local class topology; bounded catch-all metadata"
     },
     {
+      "path": "distant-code-items.dex",
+      "sha256": "b9c99bc85aaa1c6295a39638a18c3a1deaca1abf177bdc80631aca8ca824abc0",
+      "bytes": 1068,
+      "expected": "valid",
+      "reason": "As shared-items, with the second code_item more than 128 bytes after the first"
+    },
+    {
+      "path": "two-try-items.dex",
+      "sha256": "af08430def4385b4327a6176a9a1463bbb1a057651ebd15356cd420217fffdcb",
+      "bytes": 888,
+      "expected": "valid",
+      "reason": "As shared-items, with a try block and two handlers in the first code_item too"
+    },
+    {
+      "path": "handler-from-previous-code.dex",
+      "sha256": "c4b51be25e25f69fef639e456c32612aae23570e99f51986ef8a0ddacc56ab34",
+      "bytes": 888,
+      "expected": "CorruptInput",
+      "reason": "try handler offset is a handler start only in the previous code_item"
+    },
+    {
       "path": "type-list-interior.dex",
       "sha256": "72ad88b646cee7f08347006fc0a3ee6c6ba9fa0c7cd9a8cc7d07c4a6953337fc",
       "bytes": 868,

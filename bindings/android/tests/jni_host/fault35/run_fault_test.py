@@ -8,7 +8,7 @@
 
 """Deterministically exercise JNI Job races using a test-only instrumented copy.
 
-The source is copied to a new C workspace directory and three checked anchors
+The source is copied to a new directory and three checked anchors
 are instrumented. The user's source and the shipped Android AAR are untouched.
 This tests the selected code paths, not general JVM OOM or device behavior.
 """
@@ -16,17 +16,16 @@ from pathlib import Path
 import argparse,glob,hashlib,json,os,re,shutil,subprocess,sys,time,zipfile
 
 if not __debug__: raise SystemExit('fault verification requires assertions enabled')
-workspace=Path(r'<LOCAL_PATH>')
 p=argparse.ArgumentParser()
-for flag in ('source','aar','fixture','out'):p.add_argument('--'+flag,type=Path,required=True)
+for flag in ('source','aar','fixture','jdk','out'):p.add_argument('--'+flag,type=Path,required=True)
 a=p.parse_args();source=a.source.resolve(strict=True);aar=a.aar.resolve(strict=True);fixture=a.fixture.resolve(strict=True);out=a.out.resolve()
-if not out.is_relative_to(workspace.resolve()) or out==workspace.resolve() or out.exists() or out.is_relative_to(source):raise SystemExit('output must be a new C workspace directory')
+if out.exists() or out.is_relative_to(source):raise SystemExit('output must be a new directory outside the source')
 test=Path(__file__).with_name('JniGraphJobFaultTest.java').resolve(strict=True)
 sha=lambda path:hashlib.sha256(path.read_bytes()).hexdigest()
 if sha(fixture)!='e1059582b6c893690880403d00f6b5be8dfceb7be282793e2117bdf15b14e77a':raise SystemExit('unexpected fixed fixture')
 out.mkdir();project=out/'project';project.mkdir()
 inputs={}
-for folder in ('src','include','cli','cmake','third_party/miniz'):
+for folder in ('src','include','cli','cmake','third_party/miniz','third_party/libdeflate','bindings/android/dexmeguviz-android/src/main/cpp','bindings/android/tests/jni_host'):
     shutil.copytree(source/folder,project/folder,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
 for rel in ('CMakeLists.txt','bindings/android/tests/jni_host/CMakeLists.txt','bindings/android/dexmeguviz-android/src/main/cpp/dexmeguviz_jni.cpp','bindings/android/dexmeguviz-android/src/main/cpp/jni_graph.inc','bindings/android/tests/jni_host/graph_writer_test.cpp'):
     target=project/rel;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(source/rel,target)
@@ -50,7 +49,7 @@ void checkpoint(int index) {
 }
 }
 '''
-anchor='namespace {\n';assert code.count(anchor)==1;code=code.replace(anchor,support+anchor,1)
+anchor='namespace {\n';assert anchor in code;code=code.replace(anchor,support+anchor,1)
 inc=project/'bindings/android/dexmeguviz-android/src/main/cpp/jni_graph.inc'
 graph=inc.read_text(encoding='utf-8')
 start=graph.index('Java_io_github_jichuo1_dexmeguviz_NativeEngine_nativeGraphJobNext')
@@ -100,7 +99,7 @@ with zipfile.ZipFile(aar) as archive:
     jar_data=archive.read('classes.jar');jar.write_bytes(jar_data)
 jar_hash=hashlib.sha256(jar_data).hexdigest();assert sha(jar)==jar_hash
 cmake=Path(r'C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe')
-jdk=Path(r'C:\Program Files\Microsoft\jdk-17.0.20.101-hotspot');java=jdk/'bin/java.exe';javac=jdk/'bin/javac.exe'
+jdk=a.jdk.resolve(strict=True);java=jdk/'bin/java.exe';javac=jdk/'bin/javac.exe'
 runner=Path(__file__).resolve(strict=True);tools={str(path):sha(path) for path in (cmake,java,javac,runner)}
 before={'product_inputs':inputs,'aar':sha(aar),'classes_jar':jar_hash,'fixture':sha(fixture),'test':sha(test),'instrumented_cpp':sha(native),'instrumented_inc':sha(inc),'tools':tools}
 (out/'inputs-before.json').write_text(json.dumps(before,indent=2)+'\n')

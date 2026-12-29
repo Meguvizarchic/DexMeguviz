@@ -9,7 +9,7 @@
 package io.github.jichuo1.dexmeguviz;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
+import java.nio.file.Paths;
 
 public final class JniReflectionMethodUsesTest {
     static void check(boolean x,String why){if(!x)throw new AssertionError(why);}
@@ -26,7 +26,7 @@ public final class JniReflectionMethodUsesTest {
         System.out.println("CASE\t"+label+"\t"+r.queryId+"\t"+r.coverage+"\t"+r.decision+"\t"+r.reason+"\t"+rows+"\t"+unknown);
     }
     public static void main(String[] args)throws Exception{
-        byte[] dex=Files.readAllBytes(Path.of(args[0])),unknown=Files.readAllBytes(Path.of(args[1])),q=b(QUERY);
+        byte[] dex=Files.readAllBytes(Paths.get(args[0])),unknown=Files.readAllBytes(Paths.get(args[1])),q=b(QUERY);
         try(var single=NativeEngine.openRawDex(dex,"a")){
             var r=single.queryReflectionMethodUses(q);result("single",r,1,0);job(single.startReflectionMethodUsesJob(q,1,1,0),r);
             rejected(3,()->single.queryMethods(q));rejected(3,()->single.queryEntities(q));rejected(3,()->single.startEntityJob(q,1,1,0));

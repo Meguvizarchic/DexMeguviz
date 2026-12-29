@@ -42,6 +42,28 @@ int main(int argc,char** argv){
  source[0]=(dmg_source_spec){sizeof(dmg_source_spec),DMG_ABI_VERSION,DMG_INPUT_RAW_DEX,0,bytes,(uint64_t)size,"a","raw",NULL};source[1]=(dmg_source_spec){sizeof(dmg_source_spec),DMG_ABI_VERSION,DMG_INPUT_RAW_DEX,0,bytes,(uint64_t)size,"b","raw",NULL};
  CHECK(dmg_engine_create(NULL,&engine,&e)==DMG_OK&&dmg_snapshot_open_sources(engine,source,2,&so,&snapshot,&e)==DMG_OK);
  q[0]=compile(engine,qone);q[1]=compile(engine,qtwo);q[2]=compile(engine,qleft);q[3]=compile(engine,qlimit);q[4]=compile(engine,qlow);for(i=0;i<5;i++)CHECK(q[i]);
+ {
+  /* Bodies without a narrowing condition first, then narrower ones, metadata only, not fusable; ties keep their order. */
+  const char* extra[]={"{\"schema_version\":1,\"relation\":\"method_defs\",\"where\":{\"return_type\":\"V\",\"using_strings\":{\"all\":[\"used-string\"]}}}",
+   "{\"schema_version\":1,\"relation\":\"method_defs\",\"where\":{\"using_strings\":{\"all\":[\"used-string\"]}}}",
+   "{\"schema_version\":1,\"relation\":\"method_defs\",\"where\":{\"any\":[{\"name\":\"uses\"},{\"using_strings\":{\"all\":[\"used-string\"]}}]}}",
+   "{\"schema_version\":1,\"relation\":\"method_defs\",\"where\":{\"param_count\":0,\"using_strings\":{\"all\":[\"used-string\"]}}}",
+   "{\"schema_version\":1,\"relation\":\"method_defs\",\"where\":{\"numeric_bits\":{\"width\":32,\"bits\":\"ffffffff\",\"kind\":\"constant\"}}}"};
+  const uint32_t expected[]={6,7,5,4,2,8,1,3,0,9};uint32_t order[10],j,fusable=99;dmg_query *x[5],*rules[10],*many[257];
+  for(i=0;i<5;i++){x[i]=compile(engine,extra[i]);CHECK(x[i]);}
+  rules[0]=q[2];rules[1]=q[3];rules[2]=q[0];rules[3]=q[4];rules[4]=x[0];rules[5]=x[3];rules[6]=x[1];rules[7]=x[2];rules[8]=q[1];rules[9]=x[4];
+  CHECK(dmg_multi_batch_order_v1(rules,10,order,&fusable)==DMG_OK&&fusable==8);for(i=0;i<10;i++)CHECK(order[i]==expected[i]);
+  for(i=0;i<10;i++)order[i]=99;fusable=99;rules[9]=NULL;CHECK(dmg_multi_batch_order_v1(rules,10,order,&fusable)==DMG_INVALID_ARGUMENT&&fusable==99);for(i=0;i<10;i++)CHECK(order[i]==99);
+  CHECK(dmg_multi_batch_order_v1(NULL,1,order,&fusable)==DMG_INVALID_ARGUMENT&&dmg_multi_batch_order_v1(rules,1,NULL,&fusable)==DMG_INVALID_ARGUMENT&&dmg_multi_batch_order_v1(rules,1,order,NULL)==DMG_INVALID_ARGUMENT&&fusable==99);
+  CHECK(dmg_multi_batch_order_v1(NULL,0,NULL,&fusable)==DMG_OK&&fusable==0);
+  {uint32_t wide[257];for(i=0;i<257;i++){many[i]=i%2?x[1]:q[3];wide[i]=99;}CHECK(dmg_multi_batch_order_v1(many,257,wide,&fusable)==DMG_INVALID_ARGUMENT&&wide[0]==99);
+   CHECK(dmg_multi_batch_order_v1(many,256,wide,&fusable)==DMG_OK&&fusable==256&&wide[256]==99);for(j=0;j<128;j++)CHECK(wide[j]==2*j+1&&wide[128+j]==2*j);}
+  {dmg_query* u=compile(engine,"{\"schema_version\":1,\"relation\":\"method_defs\",\"required_capabilities\":[\"entity_roots\"],\"where\":{\"using_strings\":{\"all\":[\"used-string\"]}}}");CHECK(u);rules[0]=u;rules[1]=q[0];
+   CHECK(dmg_multi_batch_order_v1(rules,2,order,&fusable)==DMG_OK&&fusable==1&&order[0]==1&&order[1]==0);dmg_query_release(u);}
+  {dmg_query* u=compile(engine,"{\"schema_version\":1,\"relation\":\"method_defs\",\"required_capabilities\":[\"source_scope\"],\"where\":{\"using_strings\":{\"all\":[\"used-string\"]}}}");CHECK(u);rules[0]=u;rules[1]=q[0];
+   CHECK(dmg_multi_batch_order_v1(rules,2,order,&fusable)==DMG_OK&&fusable==1&&order[0]==1&&order[1]==0);dmg_query_release(u);}
+  for(i=0;i<5;i++)dmg_query_release(x[i]);
+ }
  CHECK(dmg_engine_get_stats(engine,&before)==DMG_OK);
  CHECK(dmg_multi_execute_v1(snapshot,q,2,&mo,&batch,&failed,&e)==DMG_OK&&batch&&failed==UINT32_MAX);
  CHECK(dmg_multi_batch_count_v1(batch,&count)==DMG_OK&&count==2&&dmg_multi_batch_profile_v1(batch,&profile,sizeof(profile))==DMG_OK&&profile.cache_hits>0&&profile.cache_builds>0);

@@ -531,11 +531,32 @@ void fused_queries(const std::vector<Bytes>& dexes){
     CHECK(rows&&errors);std::printf("fused batches with rows=%zu with errors=%zu\n",rows,errors);
     dmg_snapshot_release(snapshot);CHECK(engine.idle());
 }
+// The limit an engine is given bounds the threads of opening and of fused queries, never their outcome.
+void thread_limit(const std::vector<Bytes>& dexes){
+    CHECK(dmg_engine_set_max_threads_v1(nullptr,1)==DMG_INVALID_ARGUMENT);
+    Engine engine;for(const uint32_t bad:{5u,UINT32_MAX})CHECK(dmg_engine_set_max_threads_v1(engine.p,bad)==DMG_INVALID_ARGUMENT);
+    const auto apk=make_apk(dexes);const TempFile file(apk);const auto expected=serial(engine,apk);CHECK(expected.status==DMG_OK);
+    dmg_source_spec input{sizeof(dmg_source_spec),DMG_ABI_VERSION,DMG_INPUT_APK,0,apk.data(),apk.size(),"base","base",nullptr};
+    dmg_source_set_options options{sizeof(dmg_source_set_options),DMG_ABI_VERSION,"parallel",1,64,64u<<20};
+    dmg_snapshot* snapshot=nullptr;dmg_error error{};CHECK(dmg_snapshot_open_sources(engine.p,&input,1,&options,&snapshot,&error)==DMG_OK);
+    const std::string json=R"({"schema_version":1,"relation":"method_defs","where":{"using_strings":{"any":[{"op":"contains","value":"string"}]}}})";
+    dmg_query* query=nullptr;CHECK(dmg_query_compile_json(engine.p,reinterpret_cast<const uint8_t*>(json.data()),json.size(),&query,&error)==DMG_OK);
+    const auto rows=run_batch(snapshot,{query,query},DMG_MULTI_FUSE_METHOD_ENUM_V1);
+    // Mode(4) stands for a machine with four processors.
+    Mode mode(4);
+    for(const uint32_t limit:{1u,2u,3u,4u,0u}){
+        CHECK(dmg_engine_set_max_threads_v1(engine.p,limit)==DMG_OK);const size_t extra=(limit?limit:4)-1;
+        test_prepare_threads_started=0;CHECK(matches(open(engine,apk),expected));CHECK(test_prepare_threads_started==2*extra);
+        test_prepare_threads_started=0;CHECK(matches(open_fds(engine,{&file}),expected));CHECK(test_prepare_threads_started==2*extra);
+        test_prepare_threads_started=0;CHECK(run_batch(snapshot,{query,query},DMG_MULTI_FUSE_METHOD_ENUM_V1)==rows);CHECK(test_prepare_threads_started==extra);
+    }
+    dmg_query_release(query);dmg_snapshot_release(snapshot);CHECK(engine.idle());
+}
 }
 
 int main(int argc,char** argv){
     CHECK(argc>=5);--argc;  // The last file is large enough for parsing to set the memory peak.
     std::vector<Bytes> dexes;for(int i=0;i<12;++i)dexes.push_back(load(argv[1+i%(argc-1)]));
-    same_result(dexes);first_error(dexes);budget(dexes);budget(std::vector<Bytes>(12,load(argv[argc])));allocation_failures(dexes);descriptors(dexes);descriptor_digest(dexes);descriptor_inputs(dexes);advances(dexes);advances({load(argv[argc])},true);concurrent_opens(dexes);fused_queries(dexes);
+    same_result(dexes);first_error(dexes);budget(dexes);budget(std::vector<Bytes>(12,load(argv[argc])));allocation_failures(dexes);descriptors(dexes);descriptor_digest(dexes);descriptor_inputs(dexes);advances(dexes);advances({load(argv[argc])},true);concurrent_opens(dexes);fused_queries(dexes);thread_limit(dexes);
     std::printf("parallel open OK, idle engine=%llu\n",static_cast<unsigned long long>(Engine().base));
 }

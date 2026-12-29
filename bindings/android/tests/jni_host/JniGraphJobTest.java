@@ -9,7 +9,7 @@
 package io.github.jichuo1.dexmeguviz;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Objects;
@@ -54,7 +54,7 @@ public final class JniGraphJobTest {
         }
     }
     public static void main(String[] args)throws Exception{
-        byte[] dex=Files.readAllBytes(Path.of(args[0])),resource=Files.readAllBytes(Path.of(args[1]));
+        byte[] dex=Files.readAllBytes(Paths.get(args[0])),resource=Files.readAllBytes(Paths.get(args[1]));
         GraphResult.Row retained;
         try(var snap=NativeEngine.openRawDexSet(new byte[][]{dex,dex},new String[]{"one","two"})){
             verify(snap,join("join"));verify(snap,join("semi_join"));verify(snap,scan("string_values"));verify(snap,"{\"op\":\"scan\",\"relation\":\"field_refs\",\"where\":{\"flags_contains\":1}}");

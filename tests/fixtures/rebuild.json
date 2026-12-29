@@ -13,6 +13,18 @@
    ]
   },
   {
+   "script": "../../bindings/android/tests/jni_host/generate_graph_large_fixture.py",
+   "arguments": [
+    "--generator",
+    "tests/fixtures/generators/generate_dex.py",
+    "--out",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/graph-large/large.dex"
+   ]
+  },
+  {
    "script": "generators/archive_fixtures.py",
    "arguments": [
     "--dex",
@@ -519,8 +531,10 @@
     "generated/extended/code-count-high.dex",
     "generated/extended/code-count-low.dex",
     "generated/extended/code-interior.dex",
+    "generated/extended/distant-code-items.dex",
     "generated/extended/empty-code.dex",
     "generated/extended/handler-address-oob.dex",
+    "generated/extended/handler-from-previous-code.dex",
     "generated/extended/handler-interior.dex",
     "generated/extended/handlers-count-zero.dex",
     "generated/extended/incoming-mismatch.dex",
@@ -528,6 +542,7 @@
     "generated/extended/registers-too-small.dex",
     "generated/extended/shared-items.dex",
     "generated/extended/try-range-oob.dex",
+    "generated/extended/two-try-items.dex",
     "generated/extended/type-list-count-high.dex",
     "generated/extended/type-list-count-low.dex",
     "generated/extended/type-list-interior.dex"
@@ -607,6 +622,18 @@
    ],
    "outputs": [
     "generated/numeric/numeric.dex"
+   ]
+  },
+  {
+   "script": "generators/observation_fixtures.py",
+   "arguments": [
+    "--out",
+    "OUT"
+   ],
+   "outputs": [
+    "generated/observation/base.apk",
+    "generated/observation/copy.apk",
+    "generated/observation/unified.apk"
    ]
   },
   {
@@ -844,8 +871,10 @@
   "generated/extended/code-count-high.dex": "51215e15fde82e8b2030b2679b83d869780dbfc19a890b8faed0211bfc059079",
   "generated/extended/code-count-low.dex": "b3efb91480a3a5210e69cbae1deeadec3c6aa1c36a35abe066d8ebe072b812dc",
   "generated/extended/code-interior.dex": "ebede9fc46d82616fd69d467393de8989a60922162c5aa22e286bc8f08efbf1f",
+  "generated/extended/distant-code-items.dex": "b9c99bc85aaa1c6295a39638a18c3a1deaca1abf177bdc80631aca8ca824abc0",
   "generated/extended/empty-code.dex": "6201e92b21fcb1effd5a24c5fca0f5e2fda48ccd25d96bc4bc7e00385515de68",
   "generated/extended/handler-address-oob.dex": "a098938e3b1206d0ed9c944a47a64eea8c2bcc032115d46f0550e0d89446ac29",
+  "generated/extended/handler-from-previous-code.dex": "c4b51be25e25f69fef639e456c32612aae23570e99f51986ef8a0ddacc56ab34",
   "generated/extended/handler-interior.dex": "c500ebe9a0a565c524dcc0424dd63cdbde57f5b7bbbfbeec46c068bb2c1ea752",
   "generated/extended/handlers-count-zero.dex": "cf9953b721d8a4a98d2437e6a36ea476528fa31eb3cc7d53599b5073dd21d506",
   "generated/extended/incoming-mismatch.dex": "0cbe05526be37940bfd467a8049d9b92babb321c0d7afc853101e3a6d3476440",
@@ -853,6 +882,7 @@
   "generated/extended/registers-too-small.dex": "826c3427d9b7deafc94498093b5b94134618e51d612bf6fd9ed4960e42259e97",
   "generated/extended/shared-items.dex": "135c62685a5265e10388353873bbd41d18ffd0ac871329d42eb46eefd9f34734",
   "generated/extended/try-range-oob.dex": "4898e2db28030c1b9a572a204fb053303f1426a6bb84d57b18b6545b1e7702d6",
+  "generated/extended/two-try-items.dex": "af08430def4385b4327a6176a9a1463bbb1a057651ebd15356cd420217fffdcb",
   "generated/extended/type-list-count-high.dex": "6e6aa1c375c1b7a9744c5fc8d8652acad56ee7d76e037c46ba030cdc4bb44e35",
   "generated/extended/type-list-count-low.dex": "34de4479366ee4a9a08ea264928e5ca7e1225805acce9b6d93b239896aebfe5f",
   "generated/extended/type-list-interior.dex": "72ad88b646cee7f08347006fc0a3ee6c6ba9fa0c7cd9a8cc7d07c4a6953337fc",
@@ -869,6 +899,7 @@
   "generated/field-declaration-q08/parent-cycle.dex": "f6cf6f91badbe41f132a68f5e672a5037e8a1f6c870048973004b65ac1c3444f",
   "generated/field-declaration-q08/parent-static.dex": "770a926da4196242d1be8a7e078c5ba7164bd3f46fde7dc1a4fb939ed72dfa7f",
   "generated/field-declaration-q08/parent.dex": "14060995de68f20b9cab97ae45a72ffe689aa5beef80632b5fc1ed17ce161331",
+  "generated/graph-large/large.dex": "afdb8741ced94327685837d03fd97da02cdd60406e64e3b51f3e5a47b1cee686",
   "generated/graph/amb-a.dex": "10d0ea04da45c7c021ba902ce90ea8f24415d44fd396916088ed55dc6518213b",
   "generated/graph/amb-b1.dex": "c811692d62f01e48bb23d83edb7c642501be7d7e6f1c7bceb6abacb80558371f",
   "generated/graph/amb-b2.dex": "c605e9132c416a210acc409890c6003ac3228e7b03553397834c057f170e45a4",
@@ -963,6 +994,9 @@
   "generated/multisource/reverse-deflate.apk": "9f642f00cdbf46949079c417755846bb03a2843b118b35d1c1eba4b4d83d8662",
   "generated/multisource/reverse-stored.apk": "7700016d146fccea06af2a3e1ada7ce7a80b18d85dbbcd6f76a3fc60ad9350c2",
   "generated/numeric/numeric.dex": "45493d9c18a659507a1929467be3420bba23e408f906641d253da59d73c92699",
+  "generated/observation/base.apk": "6bb1643c048369c9901aafe3e5438e4d007054ea99c640c322174021e65a219f",
+  "generated/observation/copy.apk": "6bb1643c048369c9901aafe3e5438e4d007054ea99c640c322174021e65a219f",
+  "generated/observation/unified.apk": "9243b368d384e6e1a5b8c85df8320f523d63a9be9b3d57e70fb85f1f37c75917",
   "generated/q03/q03-domains.dex": "ea6e44ec68dfbb6c68a88171c5c64b77dca38b73bfdf0cc1b820d4d1e5ccb062",
   "generated/q04/q04.dex": "5d7d17c93289fe3d644560edd32070790e9fb1796e9a883b4188bb877e0593f4",
   "generated/q06/q06.dex": "d0641987a3ba58396dbf2ece5608b6979bcea46ed12a3d8edcd353fc82dec6e7",

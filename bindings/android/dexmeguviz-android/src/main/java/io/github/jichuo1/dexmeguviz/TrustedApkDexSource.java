@@ -105,10 +105,19 @@ public final class TrustedApkDexSource {
         return (int)value;
     }
 
+    // ZipFile objects of one file share a name decoder that is not thread-safe unless the charset is UTF-8,
+    // and each object only locks itself. Steps that decode names therefore hold one process-wide lock.
+    private static InputStream stream(ZipFile zip, ZipEntry entry) throws IOException {
+        synchronized (ZipFile.class) { return zip.getInputStream(entry); }
+    }
+    private static ZipEntry next(Enumeration<? extends ZipEntry> entries) {
+        synchronized (ZipFile.class) { return entries.nextElement(); }
+    }
+
     private static byte[] read(ZipFile zip, ZipEntry entry) throws IOException {
         int size=Math.toIntExact(entry.getSize()); byte[] bytes=new byte[size]; int at=0;
         CRC32 crc=new CRC32();
-        try (InputStream in=zip.getInputStream(entry)) {
+        try (InputStream in=stream(zip,entry)) {
             while (at<size) {
                 int n=in.read(bytes,at,Math.min(64*1024,size-at));if(n<=0)throw new EOFException("truncated DEX");
                 crc.update(bytes,at,n);at+=n;
@@ -174,7 +183,7 @@ public final class TrustedApkDexSource {
                 Enumeration<? extends ZipEntry> entries=zip.entries();
                 while(entries.hasMoreElements()) {
                     if(centralIndex==limits.maxZipEntries)throw new IOException("ZIP entry limit");
-                    ZipEntry z=entries.nextElement();int n=ordinal(z.getName());
+                    ZipEntry z=next(entries);int n=ordinal(z.getName());
                     if(n>0){
                         if(!names.add(z.getName()) || z.isDirectory() || z.getSize()<=0 || z.getSize()>limits.maxDexBytes || z.getCrc()<0 ||
                            z.getCompressedSize()<0 || z.getCompressedSize()>size || (z.getMethod()!=ZipEntry.STORED && z.getMethod()!=ZipEntry.DEFLATED) ||

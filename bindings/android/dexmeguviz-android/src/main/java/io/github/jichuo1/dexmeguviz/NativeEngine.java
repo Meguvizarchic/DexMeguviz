@@ -70,6 +70,7 @@ public final class NativeEngine {
     private static native long nativeOpenMethodStreamDex(long session, byte[] bytes, String slot);
     private static native QueryResult nativeMethodStreamQuery(long session, long snapshot, int queryIndex);
     private static native MethodBatchQuery.Result nativeMethodStreamQueryBatch(long session, long snapshot, int[] queryIndices, long cacheBytes, long maxCacheWork);
+    private static native int[][] nativeMethodStreamPlanBatches(long session);
     private static native void nativeCloseMethodStream(long session);
     private static native SnapshotInfo nativeSnapshotInfo(long token);
     private static native void nativeClose(long token);
@@ -572,6 +573,8 @@ public final class NativeEngine {
             if(snapshot==null||queryIndices==null)throw new NullPointerException("snapshot and queryIndices are required");
             synchronized(snapshot){if(snapshot.token==0)throw new IllegalStateException("snapshot is closed");return nativeMethodStreamQueryBatch(token,snapshot.token,queryIndices,cacheBytes,maxCacheWork);}
         }
+        /** Every plan index once, in the batches of MethodBatchQuery.planBatches. */
+        synchronized int[][] planBatches(){if(token==0)throw new IllegalStateException("stream is closed");return nativeMethodStreamPlanBatches(token);}
         @Override public synchronized void close(){if(token!=0){long old=token;token=0;nativeCloseMethodStream(old);}}
     }
 

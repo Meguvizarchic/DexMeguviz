@@ -8,6 +8,9 @@
 
 #include "archive.hpp"
 #include "miniz.h"
+#if defined(DMG_INFLATE_LIBDEFLATE)
+#include "strict_inflate.h"
+#endif
 #include "source/ordered_work.hpp"
 #include <algorithm>
 #include <cstring>
@@ -350,6 +353,7 @@ struct Item {
     uint64_t output_before;
     uint32_t crc32;
     bool wide;
+    std::span<const uint8_t> deflated; // Empty for a stored entry.
 };
 // Checks one record and tells whether its contents have to be extracted.
 bool select(Context& context, mz_zip_archive& zip, const Directory& directory, const Record& record,
@@ -370,9 +374,27 @@ bool select(Context& context, mz_zip_archive& zip, const Directory& directory, c
         stat.m_uncomp_size > limits.max_total_output_bytes-total_output ||
         stat.m_uncomp_size > std::numeric_limits<size_t>::max())
         throw Error(Status::budget_exceeded, record.central_offset, "declared extraction output exceeds quota");
-    item = {&record, stat.m_uncomp_size, total_output, stat.m_crc32, directory.zip64 || wide};
+    const Bytes bytes(context.input);
+    const uint64_t local = stat.m_local_header_ofs;
+    item = {&record, stat.m_uncomp_size, total_output, stat.m_crc32, directory.zip64 || wide, {}};
+    if (stat.m_method == MZ_DEFLATED)
+        item.deflated = context.input.subspan(static_cast<size_t>(local+30+bytes.u16(local+26)+bytes.u16(local+28)),
+            static_cast<size_t>(stat.m_comp_size));
     return true;
 }
+#if defined(DMG_INFLATE_LIBDEFLATE)
+// Decodes the whole entry at once. False leaves the entry to miniz, which then alone decides
+// whether it is valid and how that is reported.
+bool inflate_at_once(Context& context, const Item& item, std::pmr::vector<uint8_t>& output) {
+    if (item.deflated.empty() || item.size == 0) return false;
+    std::pmr::vector<std::max_align_t> state((dmg_strict_inflate_state_size()+sizeof(std::max_align_t)-1)/sizeof(std::max_align_t), context.memory);
+    output.resize(static_cast<size_t>(item.size));
+    if (dmg_strict_inflate(state.data(), item.deflated.data(), item.deflated.size(), output.data(), output.size()) &&
+        mz_crc32(MZ_CRC32_INIT, output.data(), output.size()) == item.crc32) return true;
+    output.clear();
+    return false;
+}
+#endif
 Entry extract(Context& context, mz_zip_archive& zip, const Limits& limits, const Item& item, std::span<uint8_t> chunk) {
     const auto& record = *item.record;
     Entry entry(context.memory);
@@ -380,6 +402,13 @@ Entry extract(Context& context, mz_zip_archive& zip, const Limits& limits, const
     entry.crc32 = item.crc32; entry.header_consistency_verified = true;
     entry.zip64 = item.wide;
     entry.bytes.reserve(static_cast<size_t>(item.size));
+#if defined(DMG_INFLATE_LIBDEFLATE)
+    // One call cannot be interrupted, so a cancellable read keeps the loop below.
+    if (!context.cancel.requested && inflate_at_once(context, item, entry.bytes)) {
+        entry.crc_verified = true;
+        return entry;
+    }
+#endif
     IteratorOwner iterator{mz_zip_reader_extract_iter_new(&zip, record.index, 0)};
     if (!iterator.value) context.library_error(zip);
     for (;;) {

@@ -171,6 +171,10 @@ struct FusedMethodLane {
     std::pmr::memory_resource* memory=nullptr;
     std::exception_ptr error;
 };
+// Position of a rule when many are split into fused batches: rules whose conditions
+// leave most method bodies to decode come first, rules that end the fusion last.
+inline constexpr uint32_t unfused_batch_rank=300;
+uint32_t fused_batch_rank(const query::Plan& plan);
 bool execute_fused_methods(const DatasetView& dataset,std::span<FusedMethodLane> lanes,FactsCache* shared_facts=nullptr,size_t workers=1);
 Result execute(const DatasetView& dataset,const query::Plan& plan,Progress& progress,
     std::pmr::memory_resource* memory,Cancel cancel={},CandidateSink sink={},FactsCache* shared_facts=nullptr);

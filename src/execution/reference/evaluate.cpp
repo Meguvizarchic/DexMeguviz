@@ -269,6 +269,8 @@ public:
         proof.back().code_units=units;
         return evaluate(predicate);
     }
+    // The string pool index of an exact text, -1 when absent, -2 before its first lookup.
+    int64_t known_id(uint32_t text)const noexcept{return exact_ids[text];}
     std::pmr::vector<Witness> proof;
 private:
     const SourceView& source;const Facts& facts;const query::Plan& plan;Work& work;std::pmr::memory_resource* memory;
@@ -609,57 +611,208 @@ private:
         witness(body->has_body?WitnessKind::instruction_scope:WitnessKind::no_body,index,Truth::no);return Truth::no;
     }
 };
-// Fused rules mostly start with conditions on the prototype or the owner type.
-// Their outcome is computed once per key by the ordinary evaluator, so one row
-// lookup per key rejects a method for many rules with their exact logical work.
+// Fused rules mostly start with an exact name or with conditions on the prototype
+// or the owner type. Names are compared directly; the other outcomes are computed
+// once per key, so one row lookup per key rejects a method for many rules. Every
+// rejection carries the exact logical work of the ordinary evaluator.
 // Anything not rejected here takes the ordinary path from the beginning.
 class MetadataScreen {
 public:
     static constexpr size_t max_lanes=32,max_table_bytes=size_t{4}<<20;
-    MetadataScreen(const SourceView& source,size_t lanes,std::pmr::memory_resource* memory):
-        source(source),facts(*source.facts),stride(lanes+2),tables{Table(memory),Table(memory)}{}
+    MetadataScreen(const SourceView& source,size_t lanes,std::pmr::memory_resource* memory,bool deferred):
+        source(source),facts(*source.facts),stride(lanes+head),deferred(deferred),tables{Table(memory),Table(memory)},calls(memory){}
     void add(size_t lane,const query::Plan& plan,Evaluator& evaluator){
         std::span<const uint32_t> items;
-        if(key(plan,plan.root)!=no_key){items={&plan.root,1};base[lane]=1;}
+        if(key(plan,plan.root)!=no_key||exact_name(plan,plan.root)){items={&plan.root,1};base[lane]=1;}
         else if(plan.nodes[plan.root].kind==Kind::all){items=plan.nodes[plan.root].children;base[lane]=2;}
         const uint32_t bit=uint32_t{1}<<lane;size_t at=0;
+        while(at<items.size()&&plan.nodes[items[at]].demand_mask)++at;
+        if(at<items.size()&&exact_name(plan,items[at])){names[lane]=plan.texts[plan.nodes[items[at++]].text].text;named|=bit;screened|=bit;}
         for(unsigned run=0;run<2;++run){
             while(at<items.size()&&plan.nodes[items[at]].demand_mask)++at;
             if(at==items.size())break;
             const auto kind=key(plan,items[at]);if(kind==no_key)break;
             const auto begin=at;while(at<items.size()&&(plan.nodes[items[at]].demand_mask||key(plan,items[at])==kind))++at;
             conditions[kind][lane]=items.subspan(begin,at-begin);used[kind]|=bit;screened|=bit;
+            const auto first=step_count;uint32_t before=0;bool flat=true;
+            for(auto index:conditions[kind][lane])if(flat&&!plan.nodes[index].demand_mask)flat=flatten(plan,index,before);
+            if(flat)flattened[kind][lane]={first,step_count-first};else step_count=first;
             if(!run&&kind==owner_key)owner_first|=bit;
         }
+        while(at<items.size()&&plan.nodes[items[at]].demand_mask)++at;
+        if(at==items.size())add_lead(lane,plan);
         evaluators[lane]=&evaluator;
     }
-    // The tables are optional: without memory for them every rule runs normally.
+    // The tables are optional: without memory for them only names reject methods.
     void prepare(){
         if(facts.methods.empty()){disable();return;}
+        if(calling){
+            // Call instructions name their method with 16 bits.
+            try{calls.resize(std::min(facts.method_refs.size(),size_t{1}<<16),UINT32_MAX);}catch(const std::bad_alloc&){}
+            if(calls.empty()){leading&=~calling;calling=0;}
+        }
         const std::array<size_t,2> keys{facts.prototypes.size(),facts.types.size()};
         for(size_t kind=0;kind<2;++kind)if(used[kind]&&keys[kind]>max_table_bytes/sizeof(uint32_t)/stride){disable();return;}
         try{for(size_t kind=0;kind<2;++kind)if(used[kind])tables[kind].resize(keys[kind]*stride);}
         catch(const std::bad_alloc&){disable();for(auto& table:tables){table.clear();table.shrink_to_fit();}}
     }
-    void disable()noexcept{screened=0;}
+    void disable()noexcept{screened=named;leading&=~(used[0]|used[1]);}
     // room holds each rule's remaining work; a rule without enough of it is not
     // rejected here and fails at its ordinary position.
     uint32_t reject(uint32_t ordinal,uint32_t live,std::array<uint64_t,max_lanes>& room){
-        live&=screened;if(!live)return 0;
+        name_passed=0;live&=screened;if(!live)return 0;
         const auto& ref=facts.method_refs[facts.methods[ordinal].method_index];
-        const std::array<const uint32_t*,2> rows{row(prototype_key,ref.type,ordinal,live),row(owner_key,ref.owner,ordinal,live)};
-        uint32_t rejected=0;
-        for(auto left=live&rows[0][1]&rows[1][1]&(rows[0][0]|rows[1][0]);left;left&=left-1){
+        uint32_t rejected=0,open=live;
+        if(auto left=live&named){
+            const std::u16string_view name=facts.strings[ref.name];
+            for(;left;left&=left-1){
+                const auto lane=static_cast<unsigned>(std::countr_zero(left));const uint32_t bit=uint32_t{1}<<lane;
+                const auto compared=compare(names[lane],name,false);name_work[lane]=1+compared.work;if(compared.matched){name_passed|=bit;continue;}
+                open&=~bit;const uint64_t cost=uint64_t{base[lane]}+name_work[lane];if(cost>room[lane])continue;
+                room[lane]-=cost;rejected|=bit;
+            }
+        }
+        if(!(open&(used[0]|used[1])))return rejected;
+        const std::array<uint32_t*,2> rows{row(prototype_key,ref.type,ordinal,live),row(owner_key,ref.owner,ordinal,live)};
+        if(deferred){
+            // The first condition alone rejects these rules, at a price fixed by its row.
+            uint32_t counted=0;
+            for(size_t kind=0;kind<2;++kind)if(const auto fixed=rows[kind][0]&leading_key(kind)){++rows[kind][2];counted|=fixed;}
+            rejected|=counted&live;open&=~counted;
+        }
+        for(auto left=open&rows[0][1]&rows[1][1]&(rows[0][0]|rows[1][0]);left;left&=left-1){
             const auto lane=static_cast<unsigned>(std::countr_zero(left));const size_t first=(owner_first>>lane)&1u;
-            uint64_t cost=uint64_t{base[lane]}+rows[first][2+lane];if(!((rows[first][0]>>lane)&1u))cost+=rows[1-first][2+lane];
+            uint64_t cost=uint64_t{base[lane]}+rows[first][head+lane];if(!((rows[first][0]>>lane)&1u))cost+=rows[1-first][head+lane];
+            if((named>>lane)&1u)cost+=name_work[lane];
             if(cost>room[lane])continue;
             room[lane]-=cost;rejected|=uint32_t{1}<<lane;
         }
         return rejected;
     }
+    // Work of the counted rejections, which room does not include yet.
+    void owed(std::array<uint64_t,max_lanes>& work)const{
+        if(deferred)for(size_t kind=0;kind<2;++kind)for(size_t at=0;at<tables[kind].size();at+=stride){
+            const auto* row=tables[kind].data()+at;if(!row[2])continue;
+            for(auto left=row[0]&leading_key(kind);left;left&=left-1){const auto lane=static_cast<unsigned>(std::countr_zero(left));work[lane]+=uint64_t{row[2]}*(uint64_t{base[lane]}+row[head+lane]);}
+        }
+    }
+    // For rules that passed every metadata condition: reject those whose first body
+    // condition plainly fails. Matches and anything unclear take the ordinary path.
+    uint32_t reject_bodies(uint32_t ordinal,uint32_t open,std::array<uint64_t,max_lanes>& room,std::span<FusedMethodLane> lanes,SharedMethodFacts& shared){
+        open&=leading&(name_passed|~named);if(!open)return 0;
+        const auto& ref=facts.method_refs[facts.methods[ordinal].method_index];
+        std::array<const uint32_t*,2> rows{};
+        if(open&used[prototype_key])rows[prototype_key]=row(prototype_key,ref.type,ordinal,open);
+        if(open&used[owner_key])rows[owner_key]=row(owner_key,ref.owner,ordinal,open);
+        uint32_t rejected=0,loud=0;bool scanned=false;
+        for(auto left=open;left;left&=left-1){
+            const auto lane=static_cast<unsigned>(std::countr_zero(left));const uint32_t bit=uint32_t{1}<<lane;const auto& lead=leads[lane];
+            uint64_t cost=lead.work;if(named&bit)cost+=name_work[lane];bool passed=true;
+            for(size_t kind=0;kind<2;++kind)if(used[kind]&bit){if((rows[kind][0]&bit)||!(rows[kind][1]&bit))passed=false;else cost+=rows[kind][head+lane];}
+            if(!passed||cost>room[lane])continue;
+            int64_t id=-2;
+            if(lead.exact){
+                id=evaluators[lane]->known_id(lead.text);if(id==-2)continue;
+                if(id==-1){room[lane]-=cost;rejected|=bit;continue;}
+            }
+            const dexmeguviz::facts::MethodFacts* body=nullptr;
+            try{body=shared.get(source,ordinal,lanes[lane].plan->demand_mask,room[lane]-cost);}catch(...){} // The ordinary path reports it.
+            if(!body||(body->has_body&&!body->instruction_checked))continue;
+            if(body->instruction_checked)cost+=body->validation_work;
+            if(lead.symbol){
+                if(!scanned){for(const auto& site:body->invoke_sites)loud|=site.reference_kind==instructions::ReferenceKind::method?call(site.index):UINT32_MAX;scanned=true;}
+                if(loud&bit)continue;cost+=body->invoke_sites.size();
+            }else{
+                if(!lead.exact&&!body->string_uses.empty())continue;
+                if(std::any_of(body->string_uses.begin(),body->string_uses.end(),[&](const auto& use){return use.string_index==static_cast<uint32_t>(id);}))continue;
+                cost+=body->string_uses.size();
+            }
+            if(cost>room[lane])continue;
+            room[lane]-=cost;rejected|=bit;auto& profile=lanes[lane].progress->profile;++profile.fact_requests;
+            if(body->instruction_checked){++profile.methods_decoded;profile.code_units+=body->decoded_code_units;}
+            if(lead.symbol)profile.invoke_sites+=body->invoke_sites.size();
+        }
+        return rejected;
+    }
 private:
     using Table=std::pmr::vector<uint32_t>;
-    static constexpr size_t prototype_key=0,owner_key=1,no_key=2;
+    // The first body condition of a rule and the work charged for the nodes up to it.
+    struct Lead {const query::Plan* plan=nullptr;const query::SymbolMatcher* symbol=nullptr;uint32_t text=0,work=0;bool exact=false;};
+    void add_lead(size_t lane,const query::Plan& plan){
+        if(!plan.demand_mask||(plan.demand_mask&~SharedMethodFacts::shareable))return;
+        Lead lead;lead.plan=&plan;lead.work=1;const uint32_t bit=uint32_t{1}<<lane;
+        for(auto index=plan.root;;){
+            const auto& n=plan.nodes[index];++lead.work;
+            if(n.kind==Kind::using_string){lead.text=n.text;lead.exact=plan.texts[n.text].op==query::TextOp::exact&&!plan.texts[n.text].ascii_fold;break;}
+            if(n.kind==Kind::invoke){
+                lead.symbol=&plan.symbols[n.symbol];
+                if(lead.symbol->invoke_kind==query::InvokeKind::call_site||lead.symbol->invoke_kind==query::InvokeKind::polymorphic)return;
+                calling|=bit;break;
+            }
+            if(n.kind!=Kind::all)return;
+            auto next=query::none;
+            for(auto child:n.children){if(!plan.nodes[child].demand_mask){if(index!=plan.root)return;}else if(next==query::none)next=child;}
+            if(next==query::none)return;index=next;
+        }
+        leads[lane]=lead;leading|=bit;
+    }
+    // The rules for which a call of this method may match or costs text work.
+    uint32_t call(uint32_t index){
+        auto& stored=calls[index];if(stored!=UINT32_MAX)return stored;
+        const auto& ref=facts.method_refs[index];const auto& proto=facts.prototypes[ref.type];uint32_t loud=0;
+        for(auto left=calling;left;left&=left-1){const auto lane=static_cast<unsigned>(std::countr_zero(left));if(!silent(leads[lane],ref,proto))loud|=uint32_t{1}<<lane;}
+        return stored=loud;
+    }
+    template<class Reference> bool silent(const Lead& lead,const Reference& ref,const Prototype& proto)const{
+        const auto& s=*lead.symbol;
+        if(proto.parameters.size()<s.minimum_parameters||proto.parameters.size()>s.maximum_parameters)return true;
+        const auto apart=[&](uint32_t text,std::u16string_view value){
+            const auto& m=lead.plan->texts[text];return m.op==query::TextOp::exact?value.size()!=m.text.size():m.op==query::TextOp::prefix&&value.size()<m.text.size();
+        };
+        if(s.owner!=query::none)return apart(s.owner,type_name(facts,ref.owner));
+        if(s.name!=query::none)return apart(s.name,facts.strings[ref.name]);
+        if(s.prototype!=query::none)return apart(s.prototype,proto.descriptor);
+        return s.returned!=query::none&&apart(s.returned,type_name(facts,proto.return_type));
+    }
+    static constexpr size_t prototype_key=0,owner_key=1,no_key=2,head=3;
+    // Rules without a leading name whose first keyed condition is of this kind.
+    uint32_t leading_key(size_t kind)const noexcept{return ~named&(kind==owner_key?owner_first:~owner_first);}
+    // One leaf condition with the work charged from the previous leaf up to it.
+    struct Step {Kind kind=Kind::yes;bool prefix=false;uint32_t before=0,argument=0,minimum=0,maximum=0;std::u16string_view text;};
+    struct Range {size_t first=0,count=0;};
+    struct Compared {bool matched;uint32_t work;};
+    static bool plain(const query::TextMatcher& m){return !m.ascii_fold&&(m.op==query::TextOp::exact||m.op==query::TextOp::prefix);}
+    static bool exact_name(const query::Plan& plan,uint32_t index){
+        const auto& n=plan.nodes[index];return n.kind==Kind::name&&n.text!=query::none&&plain(plan.texts[n.text])&&plan.texts[n.text].op==query::TextOp::exact;
+    }
+    // The outcome and work of text_match for a plain matcher.
+    static Compared compare(std::u16string_view text,std::u16string_view value,bool prefix){
+        if(prefix?value.size()<text.size():value.size()!=text.size())return {false,0};
+        for(size_t i=0;i<text.size();++i)if(value[i]!=text[i])return {false,static_cast<uint32_t>(i+1)};
+        return {true,static_cast<uint32_t>(text.size())};
+    }
+    bool flatten(const query::Plan& plan,uint32_t index,uint32_t& before){
+        const auto& n=plan.nodes[index];++before;
+        if(n.kind==Kind::all){for(auto child:n.children)if(!flatten(plan,child,before))return false;return true;}
+        if(step_count==steps.size())return false;
+        Step step{n.kind,false,before,n.argument,n.minimum,n.maximum,{}};
+        if(n.kind!=Kind::parameter_count){
+            if((n.kind!=Kind::return_type&&n.kind!=Kind::parameter_type&&n.kind!=Kind::owner)||n.text==query::none||!plain(plan.texts[n.text]))return false;
+            step.prefix=plan.texts[n.text].op==query::TextOp::prefix;step.text=plan.texts[n.text].text;
+        }
+        before=0;steps[step_count++]=step;return true;
+    }
+    // own is the return type of a prototype key or the name of an owner key.
+    Evaluator::Screened decide(Range range,const Prototype* proto,std::u16string_view own)const{
+        uint64_t work=0;
+        for(size_t i=range.first;i<range.first+range.count;++i){
+            const auto& step=steps[i];work+=step.before;auto value=own;
+            if(step.kind==Kind::parameter_count){if(proto->parameters.size()<step.minimum||proto->parameters.size()>step.maximum)return {true,work};continue;}
+            if(step.kind==Kind::parameter_type){if(step.argument>=proto->parameters.size())return {true,work};value=type_name(facts,proto->parameters[step.argument]);}
+            const auto compared=compare(step.text,value,step.prefix);work+=compared.work;if(!compared.matched)return {true,work};
+        }
+        return {false,work};
+    }
     static size_t key(const query::Plan& plan,uint32_t index){
         const auto& n=plan.nodes[index];
         switch(n.kind){
@@ -674,26 +827,30 @@ private:
         default:return no_key;
         }
     }
-    // Row layout: rejecting rules, rules with a usable entry, then work per rule.
-    const uint32_t* row(size_t kind,uint32_t index,uint32_t ordinal,uint32_t live){
-        static constexpr std::array<uint32_t,max_lanes+2> neutral{0,UINT32_MAX};
+    // Row layout: rejecting rules, rules with a usable entry, counted methods, then work per rule.
+    uint32_t* row(size_t kind,uint32_t index,uint32_t ordinal,uint32_t live){
         if(tables[kind].empty())return neutral.data();
         auto* out=tables[kind].data()+size_t{index}*stride;if(out[1])return out;
-        const auto view=entity(source,query::Relation::method_defs,ordinal);
-        for(auto left=live;left;left&=left-1){
+        const auto* proto=kind==prototype_key?&facts.prototypes[index]:nullptr;const auto own=type_name(facts,proto?proto->return_type:index);
+        std::optional<EntityView> view;out[1]=live&~used[kind];
+        for(auto left=live&used[kind];left;left&=left-1){
             const auto lane=static_cast<unsigned>(std::countr_zero(left));const uint32_t bit=uint32_t{1}<<lane;
-            if(!(used[kind]&bit)){out[1]|=bit;continue;}
             try{
-                const auto value=evaluators[lane]->screen(view,conditions[kind][lane]);if(value.work>UINT32_MAX)continue;
-                out[2+lane]=static_cast<uint32_t>(value.work);if(value.rejected)out[0]|=bit;out[1]|=bit;
+                const auto range=flattened[kind][lane];if(!range.count&&!view)view.emplace(entity(source,query::Relation::method_defs,ordinal));
+                const auto value=range.count?decide(range,proto,own):evaluators[lane]->screen(*view,conditions[kind][lane]);if(value.work>UINT32_MAX)continue;
+                out[head+lane]=static_cast<uint32_t>(value.work);if(value.rejected)out[0]|=bit;out[1]|=bit;
             }catch(...){} // The ordinary path reports it for this rule alone.
         }
         return out;
     }
-    const SourceView& source;const Facts& facts;size_t stride;std::array<Table,2> tables;
+    const SourceView& source;const Facts& facts;size_t stride;bool deferred;std::array<Table,2> tables;Table calls;
+    std::array<uint32_t,max_lanes+head> neutral{0,UINT32_MAX}; // Rejects nothing, so it is never counted.
+    std::array<Lead,max_lanes> leads{};uint32_t leading=0,calling=0,name_passed=0;
     std::array<std::array<std::span<const uint32_t>,max_lanes>,2> conditions{};
     std::array<Evaluator*,max_lanes> evaluators{};std::array<uint32_t,max_lanes> base{};std::array<uint32_t,2> used{};
-    uint32_t screened=0,owner_first=0;
+    uint32_t screened=0,owner_first=0,named=0;
+    std::array<std::u16string_view,max_lanes> names;std::array<uint32_t,max_lanes> name_work{};
+    std::array<std::array<Range,max_lanes>,2> flattened{};std::array<Step,96> steps{};size_t step_count=0;
 };
 int compare_text(std::u16string_view a,std::u16string_view b,Work& work){
     const auto length=std::min(a.size(),b.size());for(size_t i=0;i<length;++i){work.charge();if(a[i]!=b[i])return a[i]<b[i]?-1:1;}return a.size()==b.size()?0:a.size()<b.size()?-1:1;
@@ -800,7 +957,7 @@ Result execute(const DatasetView& dataset,const query::Plan& plan,Progress& prog
 
 namespace {
 // Scans the given sources in order with one set of limits per rule.
-void scan_fused_sources(std::span<const SourceView> sources,uint64_t total,bool scope_complete,std::span<FusedMethodLane> lanes,FactsCache* shared_facts,uint64_t* collects){
+void scan_fused_sources(std::span<const SourceView> sources,uint64_t total,bool scope_complete,std::span<FusedMethodLane> lanes,FactsCache* shared_facts,uint64_t* collects,bool deferred=false){
     struct WorkDelete {std::pmr::memory_resource* memory=nullptr;void operator()(Work* p)const{if(p){std::destroy_at(p);memory->deallocate(p,sizeof(Work),alignof(Work));}}};
     struct EvalDelete {std::pmr::memory_resource* memory=nullptr;void operator()(Evaluator* p)const{if(p){std::destroy_at(p);memory->deallocate(p,sizeof(Evaluator),alignof(Evaluator));}}};
     using WorkPtr=std::unique_ptr<Work,WorkDelete>;
@@ -834,7 +991,7 @@ void scan_fused_sources(std::span<const SourceView> sources,uint64_t total,bool 
                 catch(...){lanes[i].memory->deallocate(storage,sizeof(Evaluator),alignof(Evaluator));throw;}}
             catch(...){lanes[i].error=std::current_exception();states[i].stopped=true;}
         }
-        MetadataScreen screen(source,lanes.size(),lanes[0].memory);uint32_t live=0;
+        MetadataScreen screen(source,lanes.size(),lanes[0].memory,deferred);uint32_t live=0;
         for(size_t i=0;i<lanes.size();++i)if(!states[i].stopped){
             live|=uint32_t{1}<<i;room[i]=lanes[i].plan->max_work-lanes[i].progress->profile.work_units;screen.add(i,*lanes[i].plan,*states[i].evaluator);
         }
@@ -845,7 +1002,8 @@ void scan_fused_sources(std::span<const SourceView> sources,uint64_t total,bool 
         auto settle=[&](size_t i,uint32_t done){lanes[i].progress->profile.work_units=lanes[i].plan->max_work-room[i];lanes[i].progress->visited=visited+done;};
         for(uint32_t ordinal=0;live&&ordinal<count;++ordinal){
             shared_body.reset();std::optional<EntityView> view;
-            for(auto left=live&~screen.reject(ordinal,live,room);left;left&=left-1){
+            auto left=live&~screen.reject(ordinal,live,room);if(left)left&=~screen.reject_bodies(ordinal,left,room,lanes,shared_body);
+            for(;left;left&=left-1){
                 const auto i=static_cast<size_t>(std::countr_zero(left));auto& lane=lanes[i];auto& state=states[i];
                 struct Update {uint64_t& room;const FusedMethodLane& lane;~Update(){room=lane.plan->max_work-lane.progress->profile.work_units;}} update{room[i],lane};
                 try {
@@ -862,7 +1020,8 @@ void scan_fused_sources(std::span<const SourceView> sources,uint64_t total,bool 
                 }catch(...){lane.error=std::current_exception();state.stopped=true;state.evaluator.reset();live&=~(uint32_t{1}<<i);}
             }
         }
-        for(auto left=live;left;left&=left-1)settle(static_cast<size_t>(std::countr_zero(left)),count);
+        std::array<uint64_t,MetadataScreen::max_lanes> owed{};screen.owed(owed);
+        for(auto left=live;left;left&=left-1){const auto i=static_cast<size_t>(std::countr_zero(left));settle(i,count);lanes[i].progress->profile.work_units+=owed[i];}
         visited+=count;
         for(auto& state:states)state.evaluator.reset();
     }
@@ -892,7 +1051,7 @@ uint32_t scan_fused_parallel(const DatasetView& dataset,uint64_t total,std::span
             rule[active.size()]=i;results.emplace_back(lanes[i].memory);active.push_back({lanes[i].plan,&progress[i],&results.back(),lanes[i].memory,{}});
         }
         if(active.empty())return;
-        uint64_t local=0;scan_fused_sources(dataset.sources.subspan(position,1),total,dataset.scope_complete,active,nullptr,&local);decoded+=local;
+        uint64_t local=0;scan_fused_sources(dataset.sources.subspan(position,1),total,dataset.scope_complete,active,nullptr,&local,true);decoded+=local;
         for(size_t k=0;k<active.size();++k){const auto i=rule[k];
             if(active[k].error||results[k].result_limit){failed|=uint32_t{1}<<i;continue;}
             auto& part=parts[position*width+i];part.profile=progress[i].profile;part.rows=std::move(results[k].rows);spent[i]+=part.profile.work_units;
@@ -921,17 +1080,36 @@ uint32_t scan_fused_parallel(const DatasetView& dataset,uint64_t total,std::span
     return done;
 }
 }
+namespace {
+// The direct v1 enumeration shape. Other plans are left for the scalar executor.
+bool fusable(const query::Plan& plan){
+    return plan.id.starts_with("query:v1:")&&plan.relation==query::Relation::method_defs&&plan.relation_root==query::none&&
+        plan.intent==query::Intent::enumerate&&!plan.explicit_scope&&plan.order.empty()&&!plan.has_inherited_predicate&&
+        !plan.contains_expand&&!plan.class_annotation_requested&&!plan.method_type_query;
+}
+}
+uint32_t fused_batch_rank(const query::Plan& plan){
+    // The bindings refuse a batch with capabilities beyond the v1 conditions, or with
+    // source_scope (8), so keep those rules apart too.
+    if(!fusable(plan)||(plan.required_capabilities&~247u))return unfused_batch_rank;
+    if(!plan.demand_mask)return 200;
+    bool member=false,counted=false;uint32_t types=0;
+    // Only conditions that every match must meet narrow the methods.
+    const auto visit=[&](auto&& self,uint32_t index)->void{
+        const auto& n=plan.nodes[index];
+        if(n.kind==Kind::all){for(auto child:n.children)self(self,child);}
+        else if(n.kind==Kind::name||n.kind==Kind::owner)member=true;
+        else if(n.kind==Kind::return_type||n.kind==Kind::parameter_type)++types;
+        else if(n.kind==Kind::parameter_count)counted=true;
+    };
+    visit(visit,plan.root);
+    return (member?100u:0u)+2*std::min(types,uint32_t{40})+(counted?1u:0u);
+}
 bool execute_fused_methods(const DatasetView& dataset,std::span<FusedMethodLane> lanes,FactsCache* shared_facts,size_t workers){
-    // This first slice is intentionally limited to the direct v1 enumeration
-    // shape. Other plans are left untouched for the scalar executor.
     if(lanes.empty()||lanes.size()>MetadataScreen::max_lanes||dataset.reverse_target_join)return false;
     for(const auto& lane:lanes){
         if(!lane.plan||!lane.progress||!lane.result||!lane.memory||lane.error||!lane.result->rows.empty()||
-           !lane.result->scope_sources.empty()||!lane.plan->id.starts_with("query:v1:")||
-           lane.plan->relation!=query::Relation::method_defs||lane.plan->relation_root!=query::none||
-           lane.plan->intent!=query::Intent::enumerate||lane.plan->explicit_scope||!lane.plan->order.empty()||
-           lane.plan->has_inherited_predicate||lane.plan->contains_expand||lane.plan->class_annotation_requested||
-           lane.plan->method_type_query)return false;
+           !lane.result->scope_sources.empty()||!fusable(*lane.plan))return false;
     }
     uint64_t total=0;
     for(size_t i=0;i<dataset.sources.size();++i){const auto& source=dataset.sources[i];

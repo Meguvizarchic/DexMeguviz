@@ -12,6 +12,7 @@ import io.github.jichuo1.dexmeguviz.MethodBatchQuery;
 import io.github.jichuo1.dexmeguviz.NativeEngine;
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -25,7 +26,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 /** Experimental, source-ordered static queries over an explicitly trusted immutable APK. */
 public final class ParallelDexQuery {
     /** Rules accepted in one scan; every DEX is still opened once and queried in batches of at most 32. */
-    private static final int MAX_RULES=128;
+    private static final int MAX_RULES=128,BATCH_RULES=32;
     private ParallelDexQuery() {}
     private static String nativeSlotPrefix(String sourceSlot){
         final MessageDigest digest;
@@ -60,6 +61,19 @@ public final class ParallelDexQuery {
     @FunctionalInterface public interface SourceMapper<T> {
         T map(TrustedApkDexSource.Entry entry,NativeEngine.Snapshot snapshot,List<RuleResult> results)throws Exception;
     }
+    /** Queries the plans batch by batch and stores each result at its plan index. */
+    private static void queryBatches(NativeEngine.MethodStream stream,NativeEngine.Snapshot snapshot,int[][] batches,long cacheBytes,long cacheWork,NativeEngine.QueryResult[] results){
+        for(int[] indices:batches){
+            try {
+                MethodBatchQuery.Result batch=stream.queryMethodsBatch(snapshot,indices,cacheBytes,cacheWork);
+                if(batch.size()!=indices.length)throw new IllegalStateException("unexpected batch size");
+                for(int j=0;j<indices.length;j++)results[indices[j]]=batch.get(j);
+            } catch(MethodBatchQuery.Failure failure) {
+                if(failure.status!=3 || failure.failureIndex<0)throw failure;
+                for(int index:indices)results[index]=stream.queryMethods(snapshot,index);
+            }
+        }
+    }
     /**
      * Explicit trusted-source path; reads and checks selected DEX entries, not all ZIP entries.
      * A nonempty caller-selected sourceSlot identifies this APK; native slots derive from a SHA-256
@@ -72,7 +86,10 @@ public final class ParallelDexQuery {
      * Up to 16 workers may be selected; concurrent streams in this process share the existing 16-session
      * limit and can fail rather than wait. The mapper must be thread-safe, avoid observable partial
      * publication and not retain Snapshot. Fusion can fall back to per-rule calls when a plan is
-     * unsupported by the batch bridge; other failures propagate without retry.
+     * unsupported by the batch bridge. More than 32 method rules are grouped into batches that decode
+     * fewer method bodies; if such a batch fails, the DEX is queried again in the caller's order, whose
+     * outcome is final. If they all succeed the caller's order is not checked, so a combined limit that
+     * it would exceed may not be hit. Other failures propagate without retry.
      */
     public static <T> TrustedApkDexSource.Result<T> map(
         File apk,String sourceSlot,TrustedApkDexSource.Policy sourcePolicy,TrustedApkDexSource.Limits limits,List<Rule> rules,
@@ -118,17 +135,18 @@ public final class ParallelDexQuery {
                 String dexSlot=nativeSlots.get(entry.inputSlot)+":"+entry.centralIndex;
                 try(NativeEngine.Snapshot snapshot=stream==null?NativeEngine.openRawDexWithLimits(bytes,dexSlot,limits.maxDexBytes,ownedBytesPerWorker):stream.openRawDex(bytes,dexSlot)){
                     NativeEngine.QueryResult[] methodResults=new NativeEngine.QueryResult[methods.length];
-                    if(fuseMethods){
-                        for(int first=0;first<methods.length;first+=32){
-                            int n=Math.min(32,methods.length-first);int[] indices=new int[n];for(int j=0;j<n;j++)indices[j]=first+j;
-                            try {
-                                MethodBatchQuery.Result batch=stream.queryMethodsBatch(snapshot,indices,cacheBytes,cacheWork);
-                                if(batch.size()!=n)throw new IllegalStateException("unexpected batch size");
-                                for(int j=0;j<n;j++)methodResults[first+j]=batch.get(j);
-                            } catch(MethodBatchQuery.Failure failure) {
-                                if(failure.status!=3 || failure.failureIndex<0)throw failure;
-                                for(int j=0;j<n;j++)methodResults[first+j]=stream.queryMethods(snapshot,indices[j]);
-                            }
+                    if(fuseMethods&&methods.length>0){
+                        int[][] given=new int[(methods.length+BATCH_RULES-1)/BATCH_RULES][];
+                        for(int b=0;b<given.length;b++){
+                            given[b]=new int[Math.min(BATCH_RULES,methods.length-b*BATCH_RULES)];
+                            for(int j=0;j<given[b].length;j++)given[b][j]=b*BATCH_RULES+j;
+                        }
+                        int[][] planned=given.length>1?stream.planBatches():given;
+                        try{queryBatches(stream,snapshot,planned,cacheBytes,cacheWork,methodResults);}
+                        catch(MethodBatchQuery.Failure|NativeEngine.NativeFailure failure){
+                            // The limits on one batch's combined output depend on which rules share it.
+                            if(Arrays.deepEquals(planned,given))throw failure;
+                            queryBatches(stream,snapshot,given,cacheBytes,cacheWork,methodResults);
                         }
                     }
                     List<RuleResult> values=new ArrayList<>(ordered.size());

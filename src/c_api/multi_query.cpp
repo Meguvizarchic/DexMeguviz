@@ -8,6 +8,7 @@
 
 #include "runtime.hpp"
 #include "planner/engine_multi_rule.hpp"
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <limits>
@@ -84,6 +85,18 @@ dmg_status dmg_multi_execute_v1(dmg_snapshot* snapshot,dmg_query* const* queries
         }
         *out=batch.release();return DMG_OK;
     },error);
+}
+dmg_status dmg_multi_batch_order_v1(dmg_query* const* queries,uint32_t count,uint32_t* out_order,uint32_t* out_fusable){
+    if(!out_fusable||count>256||((!queries||!out_order)&&count))return DMG_INVALID_ARGUMENT;
+    std::array<uint32_t,256> rank{},order{};uint32_t fusable=0;
+    for(uint32_t i=0;i<count;++i){
+        if(!queries[i]||!queries[i]->query||!queries[i]->query->plan)return DMG_INVALID_ARGUMENT;
+        // The input position breaks ties, so equal rules keep their order.
+        rank[i]=reference::fused_batch_rank(*queries[i]->query->plan);order[i]=i;
+        if(rank[i]!=reference::unfused_batch_rank)++fusable;
+    }
+    std::sort(order.begin(),order.begin()+count,[&](uint32_t a,uint32_t b){return rank[a]!=rank[b]?rank[a]<rank[b]:a<b;});
+    std::copy_n(order.begin(),count,out_order);*out_fusable=fusable;return DMG_OK;
 }
 void dmg_multi_batch_retain_v1(dmg_multi_batch_v1* b){if(b)b->references.fetch_add(1,std::memory_order_relaxed);}
 void dmg_multi_batch_release_v1(dmg_multi_batch_v1* b){if(b&&b->references.fetch_sub(1,std::memory_order_acq_rel)==1)destroy(b);}
