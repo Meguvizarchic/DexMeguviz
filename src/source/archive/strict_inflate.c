@@ -14,12 +14,15 @@
  */
 #include "strict_inflate.h"
 
-/* The public functions are defined a second time by this include. */
-#define libdeflate_alloc_decompressor dmg_strict_unused_alloc
-#define libdeflate_alloc_decompressor_ex dmg_strict_unused_alloc_ex
-#define libdeflate_deflate_decompress dmg_strict_unused_decompress
-#define libdeflate_deflate_decompress_ex dmg_strict_unused_decompress_ex
-#define libdeflate_free_decompressor dmg_strict_unused_free
+/*
+ * The public functions are defined a second time by this include. Their names must not start with
+ * dmg_, which the Android library exports.
+ */
+#define libdeflate_alloc_decompressor libdeflate_strict_unused_alloc
+#define libdeflate_alloc_decompressor_ex libdeflate_strict_unused_alloc_ex
+#define libdeflate_deflate_decompress libdeflate_strict_unused_decompress
+#define libdeflate_deflate_decompress_ex libdeflate_strict_unused_decompress_ex
+#define libdeflate_free_decompressor libdeflate_strict_unused_free
 #include "lib/deflate_decompress.c"
 
 static bool
