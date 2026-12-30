@@ -21,6 +21,7 @@ namespace cm=dexmeguviz::query::class_annotation_match;
 #define CHECK(x) do{if(!(x))throw std::runtime_error("line "+std::to_string(__LINE__)+": " #x);}while(0)
 int main(int argc,char** argv){try{
  CHECK(!dex_names::simple_name(u"x y",35)&&dex_names::simple_name(u"x y",40));CHECK(!dex_names::class_descriptor(u"Lfoo//Bar;",40));
+ CHECK(dex_names::simple_name(u"a-b_c",35)&&!dex_names::simple_name(u"a.b",35)&&!dex_names::class_descriptor(u"Lfoo/;",40));
  CHECK(argc==2);std::ifstream f(argv[1],std::ios::binary);CHECK(f.good());std::vector<uint8_t> b((std::istreambuf_iterator<char>(f)),{});
  auto facts=read_metadata(b);CHECK(facts.class_definitions.size()>0&&b.size()>1514&&b[1514]==0x04&&b[1515]==0xf9);
  auto good=[&](uint64_t){};auto inspect=[&](auto& bytes,auto& charge){return cm::inspect(bytes,facts,facts.class_definitions[0],u"Lfixture/Complex;",2,u"n",true,0xfffffff9u,charge);};

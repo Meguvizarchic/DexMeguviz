@@ -4,9 +4,9 @@
 
 ## 资源与生命周期
 
-Engine使用分类PMR resource，先reserve再allocate；真实请求字节按source/facts/scratch/query/result/control计账，失败rollback，deallocate归还。metadata解析期间facts例外，按预支额度计入，未用部分每个DEX不超过128 KiB，解析后退还（见source.md）。预算不是RSS/PSS。Result/Batch保持Source、EngineState和resource，直到最后引用释放；Job终态不提前回收保留结果的费用。
+Engine使用分类PMR resource，先reserve再allocate；真实请求字节按source/facts/scratch/query/result/control计账，失败rollback，deallocate退账。metadata解析期间facts例外，按预支额度计入，未用部分每个DEX不超过128 KiB，解析后退还（见source.md）。大小不小于1 MiB的标准DEX，解析记录的小块内存从64 KiB固定块中切出：记账和退账仍按请求字节，内存本身在来源释放时随块归还；小于1 MiB的DEX和实验性041不使用固定块。预算不是RSS/PSS。Result/Batch保持Source、EngineState和resource，直到最后引用释放；Job终态不提前回收保留结果的费用。
 
-Engine根对象、标准运行库错误诊断、线程/同步原语内部内存、线程栈、allocator元数据、CLI输入/输出缓冲不纳入managed-bytes承诺。活动Job数量有独立上限；默认4、最多64。原同步入口默认16MiB source，显式Engine的默认source上限128MiB与owned预算256MiB可由调用者配置。borrowed地址字节有独立上限，不伪称由核心分配。
+Engine根对象、标准运行库错误诊断、线程/同步原语内部内存、线程栈、allocator元数据、解析记录固定块的块头、对齐填充、块内空余与已退账但尚未随块归还的小缓冲、CLI输入/输出缓冲不纳入managed-bytes承诺。活动Job数量有独立上限；默认4、最多64。原同步入口默认16MiB source，显式Engine的默认source上限128MiB与owned预算256MiB可由调用者配置。borrowed地址字节有独立上限，不伪称由核心分配。
 
 不同分类与total是多个原子采样；并发读数不保证事务一致，静止后各项相加精确等于owned。peak指managed requested bytes峰值（含metadata解析时未用的预支额度），非进程内存峰值。
 

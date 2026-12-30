@@ -22,6 +22,9 @@ namespace dexmeguviz {
 #ifdef DMG_TEST_ALLOC_FAILURES
 inline thread_local int64_t test_allocations_left=-1;
 inline void test_fail_allocation_after(int64_t count)noexcept{test_allocations_left=count;}
+inline thread_local bool test_fail_blocks=false;
+inline thread_local uint64_t test_block_bytes=0;
+inline std::atomic<int64_t> test_live_blocks{0};  // Blocks may go back on another thread.
 #endif
 enum class MemoryKind : uint32_t { source, facts, scratch, query, result, control, count };
 struct BudgetExceeded final : std::bad_alloc {
@@ -66,10 +69,13 @@ private:
     std::atomic<uint64_t> total_{0},peak_{0},borrowed_{0};
     std::array<std::atomic<uint64_t>,static_cast<size_t>(MemoryKind::count)> categories_{};
 };
-inline void* allocate_owned(size_t bytes,size_t alignment) {
+inline void test_allocation_point() {
 #ifdef DMG_TEST_ALLOC_FAILURES
     if(test_allocations_left>=0&&test_allocations_left--==0)throw std::bad_alloc();
 #endif
+}
+inline void* allocate_owned(size_t bytes,size_t alignment) {
+    test_allocation_point();
     return std::pmr::new_delete_resource()->allocate(bytes,alignment);
 }
 class AccountResource final : public std::pmr::memory_resource {
@@ -91,15 +97,51 @@ private:
 // For many small allocations of one thread at a time: takes advances from the account instead of
 // touching its shared counters each time. When an advance does not fit, the unused part goes back
 // first, so limits and errors are those of exact accounting. At most 2*advance is held unused.
+// Small allocations are carved from fixed blocks, which only go back when the resource ends: it must
+// outlive its containers. The account sees requested bytes, as for the system allocator's own overhead.
 class CreditResource final : public std::pmr::memory_resource {
 public:
     static constexpr uint64_t advance=64u*1024u;
+    static constexpr size_t block_bytes=64u*1024u,small_bytes=1024;  // All but the newest block waste less than small_bytes at their end.
     CreditResource(Account& account,MemoryKind kind):account_(account),kind_(kind){}
     CreditResource(const CreditResource&)=delete;CreditResource& operator=(const CreditResource&)=delete;
-    ~CreditResource(){settle();}
+    ~CreditResource() {
+        settle();
+        while(blocks_) {
+            auto* block=blocks_;blocks_=block->next;std::pmr::new_delete_resource()->deallocate(block,block->bytes,alignof(Block));
+#ifdef DMG_TEST_ALLOC_FAILURES
+            --test_live_blocks;
+#endif
+        }
+    }
+    // For small inputs, which would leave most of a block empty, and for parsers that drop much of what they
+    // decode: both would hold memory the account does not see. Too late once there is a block.
+    void without_blocks() noexcept { if(!blocks_)small_=0; }
     void settle() noexcept { if(credit_)account_.release(credit_,kind_);credit_=0; }
 private:
+    struct alignas(std::max_align_t) Block {Block* next;size_t bytes;};
     Account& account_;MemoryKind kind_;uint64_t credit_=0;
+    size_t small_=small_bytes;Block* blocks_=nullptr;size_t used_=0;  // used_ counts from the start of the newest block.
+    bool carved(size_t bytes,size_t alignment) const noexcept { return small_&&bytes<=small_&&alignment<=alignof(Block); }
+    void* carve(size_t bytes,size_t alignment) {
+        test_allocation_point();
+        auto at=(used_+alignment-1)&~(alignment-1);
+        if(!blocks_||at+bytes>blocks_->bytes) {
+            auto size=block_bytes;void* memory=nullptr;
+            try {
+#ifdef DMG_TEST_ALLOC_FAILURES
+                if(test_fail_blocks)throw std::bad_alloc();
+#endif
+                memory=std::pmr::new_delete_resource()->allocate(size,alignof(Block));
+            }
+            catch(const std::bad_alloc&) { size=sizeof(Block)+bytes;memory=std::pmr::new_delete_resource()->allocate(size,alignof(Block)); }
+            blocks_=::new(memory) Block{blocks_,size};at=sizeof(Block);
+#ifdef DMG_TEST_ALLOC_FAILURES
+            test_block_bytes+=size;++test_live_blocks;
+#endif
+        }
+        used_=at+bytes;return reinterpret_cast<std::byte*>(blocks_)+at;
+    }
     void take(uint64_t bytes) {
         if(credit_<bytes) {
             const auto more=std::max(advance,bytes-credit_);
@@ -114,11 +156,12 @@ private:
     }
     void* do_allocate(size_t bytes,size_t alignment) override {
         take(bytes);
-        try { return allocate_owned(bytes,alignment); }
+        try { return carved(bytes,alignment)?carve(bytes,alignment):allocate_owned(bytes,alignment); }
         catch(...) { give(bytes);throw; }
     }
     void do_deallocate(void* p,size_t bytes,size_t alignment) override {
-        std::pmr::new_delete_resource()->deallocate(p,bytes,alignment);give(bytes);
+        if(!carved(bytes,alignment))std::pmr::new_delete_resource()->deallocate(p,bytes,alignment);
+        give(bytes);
     }
     bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override { return this==&other; }
 };

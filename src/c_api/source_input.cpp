@@ -22,7 +22,7 @@
 #include <span>
 #include <thread>
 #ifdef DMG_TEST_PREPARE_FAULTS
-namespace dexmeguviz::runtime { std::atomic<size_t> test_prepare_workers{0},test_prepare_thread_limit{SIZE_MAX},test_prepare_fault_entry{SIZE_MAX},test_prepare_threads_started{0};std::atomic<bool> test_prepare_fault_budget{false}; }
+namespace dexmeguviz::runtime { std::atomic<size_t> test_prepare_workers{0},test_prepare_thread_limit{SIZE_MAX},test_prepare_fault_entry{SIZE_MAX},test_prepare_threads_started{0},test_prepare_block_minimum{SIZE_MAX};std::atomic<bool> test_prepare_fault_budget{false}; }
 #endif
 #ifdef DMG_TEST_APK_FD_READ_BARRIER
 #include <atomic>
@@ -51,6 +51,7 @@ std::string_view bounded(const char* p,std::string_view fallback={}){
 }
 void number(std::pmr::string& out,uint64_t value){char buffer[32];auto r=std::to_chars(buffer,buffer+32,value);out.append(buffer,r.ptr);}
 void frame(std::pmr::string& out,std::string_view text){number(out,text.size());out.push_back(':');out.append(text);}
+constexpr size_t block_minimum=1u<<20;  // Below this many bytes a DEX is parsed without whole memory blocks.
 void prepare(Source& s,const dmg_open_options& o,const std::pmr::string* same_owned_input_digest=nullptr){
     auto bytes=s.view();auto* resource=&s.engine->source_resource;
     // This digest is only supplied for the same privately owned bytes moved into s.
@@ -59,6 +60,11 @@ void prepare(Source& s,const dmg_open_options& o,const std::pmr::string* same_ow
     if(o.expected_sha256&&bounded(o.expected_sha256)!=s.digest)throw Stop{DMG_SOURCE_MISMATCH};
     s.expected_verified=s.expected_verified||o.expected_sha256!=nullptr;
     s.slot_key=bounded(o.slot_key,"0");if(s.role.empty())s.role="raw-dex";
+    size_t minimum=block_minimum;
+#ifdef DMG_TEST_PREPARE_FAULTS
+    if(test_prepare_block_minimum!=SIZE_MAX)minimum=test_prepare_block_minimum;
+#endif
+    if(bytes.size()<minimum)s.fact_memory.without_blocks();
     s.facts=read_metadata(bytes,&s.fact_memory);s.fact_memory.settle();s.content="sha256:raw-dex:v1:";number(s.content,bytes.size());s.content+=':';s.content+=s.digest;
     const auto ns=bounded(o.source_namespace,"default"),slot=bounded(o.slot_key,"0");
     s.logical="logical-dex:v1:";frame(s.logical,s.content);s.logical+="header-offset:0";
@@ -382,7 +388,7 @@ dmg_status dmg_snapshot_open_dex041_copy_v1(dmg_engine* engine,const uint8_t* da
         const auto headers=dex041::enumerate(storage->view(),&engine->owner->scratch_resource,options->max_logical_dex);
         auto dataset=state<Dataset>(engine->owner);dataset->namespace_key=bounded(options->source_namespace,"default");dataset->scope_complete=options->scope_complete!=0;
         dataset->inputs.emplace_back(memory);auto& input=dataset->inputs.back();input.format=DMG_INPUT_DEX041_EXPERIMENTAL;input.slot=bounded(options->slot_key,"0");input.role="dex041-container";input.digest=storage->digest;input.content=storage->content;input.bytes=size;input.source_count=static_cast<uint32_t>(headers.size());input.container_checked=true;input.expected_verified=options->expected_sha256!=nullptr;
-        for(const auto& header:headers){auto source=state<Source>(engine->owner);source->physical_owner=storage;source->facts=read_metadata_041(source->view(),header.offset,&source->fact_memory);source->fact_memory.settle();source->digest=storage->digest;source->content=storage->content;source->slot_key=input.slot;source->role=input.role;source->input_index=0;source->expected_verified=input.expected_verified; // ZIP header-consistency evidence remains false for this raw container.
+        for(const auto& header:headers){auto source=state<Source>(engine->owner);source->physical_owner=storage;source->fact_memory.without_blocks();source->facts=read_metadata_041(source->view(),header.offset,&source->fact_memory);source->fact_memory.settle();source->digest=storage->digest;source->content=storage->content;source->slot_key=input.slot;source->role=input.role;source->input_index=0;source->expected_verified=input.expected_verified; // ZIP header-consistency evidence remains false for this raw container.
             source->logical="logical-dex:041-v1:";frame(source->logical,source->content);source->logical+="header-offset:";number(source->logical,header.offset);
             std::pmr::string identity("dmg:occurrence:041-v1:",&engine->owner->scratch_resource);frame(identity,dataset->namespace_key);frame(identity,input.slot);frame(identity,input.role);frame(identity,source->logical);source->occurrence="occurrence:041-v1:";source->occurrence+=sha256<std::pmr::string>({reinterpret_cast<const uint8_t*>(identity.data()),identity.size()},memory);
             identity="dmg:logical-snapshot:041-v1:";frame(identity,dataset->namespace_key);frame(identity,source->occurrence);source->snapshot="snapshot:041-logical-v1:";source->snapshot+=sha256<std::pmr::string>({reinterpret_cast<const uint8_t*>(identity.data()),identity.size()},memory);dataset->sources.push_back(std::move(source));

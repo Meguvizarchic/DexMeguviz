@@ -20,6 +20,11 @@
 #include <string_view>
 #include <tuple>
 #include <utility>
+#if defined(_MSC_VER)&&!defined(__clang__)
+#define DMG_READER_INLINE __forceinline
+#else
+#define DMG_READER_INLINE inline __attribute__((always_inline))
+#endif
 
 namespace dexmeguviz {
 namespace {
@@ -152,7 +157,8 @@ private:
     [[noreturn]] void unsupported(uint64_t at, const char* message) const {
         throw ReadError(ReadCode::unsupported, at, message);
     }
-    void range(uint64_t at, uint64_t count, uint64_t width, uint64_t end) const {
+    // Inlined so that the constant widths of most callers need no division.
+    DMG_READER_INLINE void range(uint64_t at, uint64_t count, uint64_t width, uint64_t end) const {
         if (end > bytes.size() || at > end || width == 0 || count > (end - at) / width)
             fail(at, "range exceeds the containing section");
         if (experimental041) range041(at, count * width);
@@ -165,15 +171,22 @@ private:
             for(;next!=headers.end()&&next->offset<stop;++next)if(next->offset!=header_offset)fail(at,"041 data overlaps another logical header");
         }
     }
-    void range(uint64_t at, uint64_t count, uint64_t width = 1) const {
+    DMG_READER_INLINE void range(uint64_t at, uint64_t count, uint64_t width = 1) const {
         range(at, count, width, bytes.size());
     }
     uint16_t u16(uint64_t at) const {
         range(at, 2);
-        return static_cast<uint16_t>(uint16_t(bytes[at]) | (uint16_t(bytes[at + 1]) << 8));
+        return checked_u16(at);
     }
     uint32_t u32(uint64_t at) const {
         range(at, 4);
+        return checked_u32(at);
+    }
+    // Only inside a range that was checked as a whole.
+    uint16_t checked_u16(uint64_t at) const {
+        return static_cast<uint16_t>(uint16_t(bytes[at]) | (uint16_t(bytes[at + 1]) << 8));
+    }
+    uint32_t checked_u32(uint64_t at) const {
         return uint32_t(bytes[at]) | (uint32_t(bytes[at + 1]) << 8) |
                (uint32_t(bytes[at + 2]) << 16) | (uint32_t(bytes[at + 3]) << 24);
     }
@@ -504,12 +517,12 @@ private:
                 cursor = align_item(cursor, *area);
                 const auto start = cursor;
                 range(cursor, 4, 1, area->end);
-                const auto count = u32(cursor); cursor += 4;
+                const auto count = checked_u32(cursor); cursor += 4;
                 range(cursor, count, 4, area->end);
                 charge_items(count, start);
                 uint32_t previous = 0;
                 for (uint32_t j = 0; j < count; ++j, cursor += 4) {
-                    const auto& item = annotation_at(annotation_items, u32(cursor), annotation_starts);
+                    const auto& item = annotation_at(annotation_items, checked_u32(cursor), annotation_starts);
                     if (j && item.type <= previous) fail(cursor, "annotation types are not strictly ordered");
                     previous = item.type;
                 }
@@ -525,11 +538,11 @@ private:
                 cursor = align_item(cursor, *area);
                 const auto start = cursor;
                 range(cursor, 4, 1, area->end);
-                const auto count = u32(cursor); cursor += 4;
+                const auto count = checked_u32(cursor); cursor += 4;
                 range(cursor, count, 4, area->end);
                 charge_items(count, start);
                 for (uint32_t j = 0; j < count; ++j, cursor += 4) {
-                    const auto offset = u32(cursor);
+                    const auto offset = checked_u32(cursor);
                     if (offset) (void)annotation_at(annotation_sets, offset, set_starts);
                 }
                 annotation_ref_lists.push_back({static_cast<uint32_t>(start), count});
@@ -543,8 +556,8 @@ private:
                 cursor = align_item(cursor, *area);
                 const auto start = cursor;
                 range(cursor, 16, 1, area->end);
-                const auto class_set = u32(cursor);
-                const std::array<uint32_t, 3> counts{u32(cursor + 4), u32(cursor + 8), u32(cursor + 12)};
+                const auto class_set = checked_u32(cursor);
+                const std::array<uint32_t, 3> counts{checked_u32(cursor + 4), checked_u32(cursor + 8), checked_u32(cursor + 12)};
                 cursor += 16;
                 const uint64_t total = uint64_t(counts[0]) + counts[1] + counts[2];
                 range(cursor, total, 8, area->end);
@@ -553,7 +566,7 @@ private:
                 for (size_t group = 0; group < counts.size(); ++group) {
                     uint32_t previous = 0;
                     for (uint32_t j = 0; j < counts[group]; ++j, cursor += 8) {
-                        const auto id = u32(cursor), offset = u32(cursor + 4);
+                        const auto id = checked_u32(cursor), offset = checked_u32(cursor + 4);
                         index(id, group == 0 ? fields.size() : methods.size(), cursor);
                         if (j && id <= previous) fail(cursor, "annotation members are not strictly ordered");
                         previous = id;
@@ -683,11 +696,11 @@ private:
         std::pmr::vector<std::pair<uint64_t, uint64_t>> ranges(resource);
         ranges.reserve(table.count);
         for (uint32_t i = 0; i < table.count; ++i) {
-            const uint64_t offset = u32(uint64_t(table.offset) + uint64_t(i) * 4);
+            const uint64_t offset = checked_u32(uint64_t(table.offset) + uint64_t(i) * 4);
             const auto& area = inside(data, offset);
             uint64_t cursor = offset;
             auto value = string_data(cursor, area);
-            if (!strings.empty() && strings.back() >= value) fail(offset, "string IDs are not strictly ordered by UTF-16 units");
+            if (!strings.empty() && !dex_names::before(strings.back(), value)) fail(offset, "string IDs are not strictly ordered by UTF-16 units");
             strings.push_back(std::move(value));
             ranges.emplace_back(offset, cursor);
         }
@@ -719,7 +732,7 @@ private:
         kinds.reserve(t.count);
         for (uint32_t i = 0; i < t.count; ++i) {
             const uint64_t at = uint64_t(t.offset) + uint64_t(i) * 4;
-            const auto string_index = u32(at);
+            const auto string_index = checked_u32(at);
             index(string_index, strings.size(), at);
             if (!types.empty() && types.back() >= string_index) fail(at, "type IDs are not strictly ordered");
             if (!descriptor(strings[string_index])) fail(at, "invalid type descriptor");
@@ -739,14 +752,14 @@ private:
         for (uint32_t item = 0; item < area->count; ++item) {
             cursor = align_item(cursor, *area);
             range(cursor, 4, 1, area->end);
-            const auto count = u32(cursor);
+            const auto count = checked_u32(cursor);
             const auto offset = static_cast<uint32_t>(cursor);
             cursor += 4;
             range(cursor, count, 2, area->end);
             charge_items(count, offset);
             for (uint32_t i = 0; i < count; ++i) {
                 const uint64_t at = cursor + uint64_t(i) * 2;
-                const auto id = u16(at);
+                const auto id = checked_u16(at);
                 index(id, types.size(), at);
                 if (kind(id) == u'V') fail(at, "void is not valid in a type list");
             }
@@ -776,11 +789,11 @@ private:
         protos.reserve(t.count);
         for (uint32_t i = 0; i < t.count; ++i) {
             const uint64_t at = uint64_t(t.offset) + uint64_t(i) * 12;
-            const auto shorty = u32(at), result = u32(at + 4);
+            const auto shorty = checked_u32(at), result = checked_u32(at + 4);
             index(shorty, strings.size(), at); index(result, types.size(), at + 4);
             Prototype p(resource);
             p.return_type = result;
-            p.parameters = type_list(u32(at + 8));
+            p.parameters = type_list(checked_u32(at + 8));
             const auto& s = strings[shorty];
             if (s.size() != p.parameters.size() + 1 || s[0] != short_type(result)) fail(at, "shorty does not match the prototype");
             // The whole descriptor is checked and charged first, then allocated once.
@@ -812,7 +825,7 @@ private:
         for (uint32_t i = 0; i < t.count; ++i) {
             const uint64_t at = uint64_t(t.offset) + uint64_t(i) * 8;
             Ref ref{};
-            ref.owner = u16(at); ref.type = u16(at + 2); ref.name = u32(at + 4);
+            ref.owner = checked_u16(at); ref.type = checked_u16(at + 2); ref.name = checked_u32(at + 4);
             index(ref.owner, types.size(), at);
             index(ref.type, method ? protos.size() : types.size(), at + 2);
             index(ref.name, strings.size(), at + 4);
@@ -920,8 +933,8 @@ private:
             cursor = align_item(cursor, *area);
             range(cursor, 16, 1, area->end);
             const auto offset = static_cast<uint32_t>(cursor);
-            const auto registers = u16(cursor), incoming = u16(cursor + 2), tries = u16(cursor + 6);
-            const auto debug_offset = u32(cursor + 8), units = u32(cursor + 12);
+            const auto registers = checked_u16(cursor), incoming = checked_u16(cursor + 2), tries = checked_u16(cursor + 6);
+            const auto debug_offset = checked_u32(cursor + 8), units = checked_u32(cursor + 12);
             if (incoming > registers) fail(cursor, "incoming registers exceed total registers");
             if (debug_offset != 0 && debug_starts.find(debug_offset) == Starts::none)
                 fail(cursor + 8, "debug offset is not an indexed debug_info_item start");
@@ -974,8 +987,8 @@ private:
                 uint64_t previous_end = 0;
                 for (uint32_t t = 0; t < tries; ++t) {
                     const uint64_t at = try_start + uint64_t(t) * 8;
-                    const auto start = u32(at);
-                    const auto count = u16(at + 4), handler = u16(at + 6);
+                    const auto start = checked_u32(at);
+                    const auto count = checked_u16(at + 4), handler = checked_u16(at + 6);
                     if (count == 0 || start >= units || count > uint64_t(units) - start || start < previous_end)
                         fail(at, "invalid or overlapping try block range");
                     previous_end = uint64_t(start) + count;

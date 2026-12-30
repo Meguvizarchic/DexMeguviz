@@ -13,6 +13,7 @@
 #include "execution/reference/evaluate.hpp"
 #include "facts/method_facts.hpp"
 #include "format/reader.hpp"
+#include "query/reflection_flags.hpp"
 #include "source/sha256.hpp"
 #include <algorithm>
 #include <atomic>
@@ -21,6 +22,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -40,7 +42,7 @@
 #endif
 
 namespace dexmeguviz::runtime {
-extern std::atomic<size_t> test_prepare_workers,test_prepare_thread_limit,test_prepare_fault_entry,test_prepare_threads_started;
+extern std::atomic<size_t> test_prepare_workers,test_prepare_thread_limit,test_prepare_fault_entry,test_prepare_threads_started,test_prepare_block_minimum;
 extern std::atomic<bool> test_prepare_fault_budget;
 }
 using namespace dexmeguviz;
@@ -106,7 +108,7 @@ struct Engine {
     }
     ~Engine(){dmg_engine_release(p);}
     // The engine handle itself is charged, so an idle engine owns what it did when created.
-    bool idle()const{const auto s=stats();return s.owned_bytes==base&&!s.source_bytes&&!s.fact_bytes&&!s.scratch_bytes;}
+    bool idle()const{const auto s=stats();return s.owned_bytes==base&&!s.source_bytes&&!s.fact_bytes&&!s.scratch_bytes&&!test_live_blocks;}
     dmg_engine_stats stats()const{dmg_engine_stats s{};CHECK(dmg_engine_get_stats(p,&s)==DMG_OK);return s;}
 };
 
@@ -419,26 +421,49 @@ template<class Resource> std::string parse_within(const Bytes& dex,uint64_t limi
         if(injected)*injected=test_allocations_left<0;
         test_fail_allocation_after(-1);
     }
-    CHECK(!account.total()&&account.peak()<=limit);if(peak)*peak=account.peak();return seen;
+    CHECK(!account.total()&&!test_live_blocks&&account.peak()<=limit);if(peak)*peak=account.peak();return seen;
 }
+// The resource as small files and DEX 041 containers use it.
+class Unblocked final:public std::pmr::memory_resource {
+public:
+    Unblocked(Account& account,MemoryKind kind):inner_(account,kind){inner_.without_blocks();}
+    void settle(){inner_.settle();}
+private:
+    CreditResource inner_;
+    void* do_allocate(size_t bytes,size_t alignment)override{return inner_.allocate(bytes,alignment);}
+    void do_deallocate(void* p,size_t bytes,size_t alignment)override{inner_.deallocate(p,bytes,alignment);}
+    bool do_is_equal(const std::pmr::memory_resource& other)const noexcept override{return this==&other;}
+};
 void advances(const std::vector<Bytes>& dexes,bool limits_only=false){
     for(const auto& dex:dexes){
         uint64_t exact=0,advanced=0;const auto expected=parse_within<AccountResource>(dex,1u<<30,-1,&exact);CHECK(expected.starts_with("kept "));
+        test_block_bytes=0;
         CHECK(parse_within<CreditResource>(dex,1u<<30,-1,&advanced)==expected&&advanced>=exact&&advanced<=exact+2*CreditResource::advance);
+        // What the blocks hold beyond the accounted bytes: their ends, and small buffers outgrown while parsing.
+        CHECK(test_block_bytes&&test_block_bytes<=exact+exact/32+512u*1024u);
+        // Without room for whole blocks every small allocation gets its own, at the same budget.
+        test_fail_blocks=true;
+        for(const uint64_t limit:{uint64_t(1u<<30),exact,exact-1})CHECK(parse_within<CreditResource>(dex,limit)==parse_within<AccountResource>(dex,limit));
+        test_fail_blocks=false;
         for(const uint64_t limit:{exact+CreditResource::advance,exact+1,exact,exact-1,exact*3/4,exact/2,exact/10,uint64_t(1)}){
             const auto got=parse_within<CreditResource>(dex,limit);CHECK(got==parse_within<AccountResource>(dex,limit)&&(got==expected)==(limit>=exact));
         }
     }
     if(limits_only)return;  // Failing every allocation in turn is quadratic, so only small files do it.
-    int64_t at=0;
-    for(bool injected=true;injected;++at){
-        CHECK(at<100000);const auto got=parse_within<CreditResource>(dexes[0],1u<<30,at,nullptr,&injected);
-        CHECK(got==parse_within<AccountResource>(dexes[0],1u<<30,at)&&(got=="bad_alloc")==injected);
+    int64_t points=0;
+    for(bool injected=true;injected;++points){
+        CHECK(points<100000);const auto got=parse_within<CreditResource>(dexes[0],1u<<30,points,nullptr,&injected);
+        CHECK(got==parse_within<AccountResource>(dexes[0],1u<<30,points)&&(got=="bad_alloc")==injected);
     }
-    CHECK(at>3);
+    CHECK(points>3);test_block_bytes=0;
+    for(int64_t i=0;i<points;++i){
+        bool injected=false;const auto got=parse_within<Unblocked>(dexes[0],1u<<30,i,nullptr,&injected);
+        CHECK(got==parse_within<AccountResource>(dexes[0],1u<<30,i)&&(got=="bad_alloc")==injected&&injected==(i+1<points));
+    }
+    CHECK(!test_block_bytes);
     // A tight budget and a failed system allocation together still leave nothing charged.
     uint64_t exact=0;(void)parse_within<AccountResource>(dexes[0],1u<<30,-1,&exact);
-    for(int64_t i=0;i<at;++i)CHECK(parse_within<CreditResource>(dexes[0],exact,i)==parse_within<AccountResource>(dexes[0],exact,i));
+    for(int64_t i=0;i<points;++i)CHECK(parse_within<CreditResource>(dexes[0],exact,i)==parse_within<AccountResource>(dexes[0],exact,i));
     // One allocation larger than an advance, returned in full; refused ones charge nothing.
     {
         Account account(10*CreditResource::advance,0);CreditResource memory(account,MemoryKind::facts);
@@ -447,6 +472,40 @@ void advances(const std::vector<Bytes>& dexes,bool limits_only=false){
         bool refused=false;try{(void)memory.allocate(size,8);}catch(const BudgetExceeded&){refused=true;}CHECK(refused&&account.total()==size+1);
         memory.deallocate(block,size,8);CHECK(account.total()==1+CreditResource::advance);
         memory.deallocate(small,1,1);memory.settle();CHECK(!account.total()&&!account.category(MemoryKind::facts));
+    }
+    // Small allocations are aligned, never overlap and are charged as requested, across blocks and beside large ones.
+    for(const bool blocks:{true,false}){
+        Account account(1u<<30,0);struct Piece {unsigned char* at;size_t size,alignment;unsigned char mark;};std::vector<Piece> pieces;uint64_t owned=0;test_block_bytes=0;
+        {
+            CreditResource memory(account,MemoryKind::facts);if(!blocks)memory.without_blocks();
+            const auto intact=[](const Piece& piece){return std::all_of(piece.at,piece.at+piece.size,[&](unsigned char c){return c==piece.mark;});};
+            const auto drop=[&](size_t i){const auto piece=pieces[i];CHECK(intact(piece));memory.deallocate(piece.at,piece.size,piece.alignment);owned-=piece.size;pieces.erase(pieces.begin()+static_cast<std::ptrdiff_t>(i));};
+            for(size_t i=0;i<3000;++i){
+                const size_t size=i%7?1+i*37%200:CreditResource::small_bytes-3+i%5,alignment=size_t(1)<<(i%6);
+                auto* at=static_cast<unsigned char*>(memory.allocate(size,alignment));CHECK(reinterpret_cast<uintptr_t>(at)%alignment==0);
+                const auto mark=static_cast<unsigned char>(i*31+7);std::fill_n(at,size,mark);pieces.push_back({at,size,alignment,mark});owned+=size;
+                if(i%5==4)drop(i*13%pieces.size());
+            }
+            for(const auto& piece:pieces)CHECK(intact(piece));
+            memory.settle();CHECK(account.total()==owned&&(test_block_bytes>2*CreditResource::block_bytes)==blocks&&(blocks||!test_block_bytes));
+            while(!pieces.empty())drop(pieces.size()-1);
+            memory.settle();CHECK(!account.total());
+        }
+        CHECK(!account.total());
+    }
+    // Without blocks an empty request does not start one either.
+    {
+        Account account(1u<<30,0);CreditResource memory(account,MemoryKind::facts);memory.without_blocks();test_block_bytes=0;
+        void* at=memory.allocate(0,1);CHECK(!test_block_bytes);memory.deallocate(at,0,1);memory.settle();CHECK(!account.total());
+    }
+    // A block can be filled to its last byte and one byte more starts the next, also after a late without_blocks().
+    for(const size_t last:{size_t(1),size_t(2)}){
+        Account account(1u<<30,0);CreditResource memory(account,MemoryKind::facts);std::vector<std::pair<void*,size_t>> pieces;test_block_bytes=0;
+        const auto add=[&](size_t size){auto* at=memory.allocate(size,1);std::fill_n(static_cast<unsigned char*>(at),size,static_cast<unsigned char>(1));pieces.emplace_back(at,size);memory.without_blocks();};
+        for(size_t left=CreditResource::block_bytes-2*sizeof(void*)-(last-1);left;){const auto size=std::min(left,size_t(CreditResource::small_bytes));if(pieces.empty()){auto* at=memory.allocate(size,1);pieces.emplace_back(at,size);}else add(size);left-=size;}
+        CHECK(test_block_bytes==CreditResource::block_bytes);add(last);CHECK(test_block_bytes==2*CreditResource::block_bytes);
+        for(const auto& [at,size]:pieces)memory.deallocate(at,size,1);
+        memory.settle();CHECK(!account.total());
     }
     // Parsed on one thread, released on another, all charging one account.
     {
@@ -672,14 +731,16 @@ void single_queries(const std::vector<Bytes>& dexes){
             plan.max_work=work;
             const auto results=plan.max_results;for(const size_t n:{size_t(1),size_t(3),full.rows-1,full.rows,full.rows+1})if(n&&n<=results){plan.max_results=uint32_t(n);check("max_results "+std::to_string(n));}plan.max_results=results;
             const auto middle=plan.max_intermediate_rows;for(const uint32_t n:{1u,2u,5u,20u,60u}){plan.max_intermediate_rows=n;check("max_intermediate_rows "+std::to_string(n));}plan.max_intermediate_rows=middle;
+            const bool alone=[&]{const auto before=fused_alone;run_one(data,plan,1,1u<<30,{},true);return fused_alone!=before;}();
             // Too little memory for several threads must still leave the one-thread result.
             for(uint64_t owned=256;owned<(uint64_t(1)<<22);owned+=owned/3){
                 const auto one=run_one(data,plan,1,owned),many=run_one(data,plan,4,owned);
                 // The text of a memory error names the bytes owned at that moment, which may differ.
                 if(many.text!=full.text)CHECK(one.exhausted&&many.exhausted);
+                if(alone){const auto lone=run_one(data,plan,1,owned,{},true),shared=run_one(data,plan,4,owned,{},true);if(shared.text!=full.text)CHECK(lone.exhausted&&shared.exhausted);}
             }
-            for(int64_t n=0;n<200;++n){
-                test_fail_allocation_after(n);const auto many=run_one(data,plan,4);const bool injected=test_allocations_left<0;test_fail_allocation_after(-1);
+            for(const bool fused:{false,true})if(alone||!fused)for(int64_t n=0;n<200;++n){
+                test_fail_allocation_after(n);const auto many=run_one(data,plan,4,1u<<30,{},fused);const bool injected=test_allocations_left<0;test_fail_allocation_after(-1);
                 CHECK(many.failed||many.text==full.text);if(!injected)break;
             }
             for(const int checks:{0,1,5,50,500}){
@@ -757,14 +818,172 @@ void row_table_limit(const Bytes& file){
     std::printf("row tables peak=%llu\n",static_cast<unsigned long long>(account.peak()));
     CHECK(!account.total()&&account.peak()>=prototypes*sizeof(uint32_t)&&account.peak()<=2*limit+(size_t{1}<<20));
 }
+// Every part of an owner group belongs to that class, also after larger and rejected groups,
+// and a small group keeps no more memory than it needs.
+void group_members(const std::vector<Bytes>& dexes,const Bytes& shared){
+    auto* plain=std::pmr::new_delete_resource();const std::vector<const Bytes*> files{&shared,&dexes.at(1),&shared,&dexes.at(3),&shared};
+    std::vector<Facts> facts;facts.reserve(files.size());for(const auto* file:files)facts.push_back(read_metadata(*file,plain));
+    {auto& methods=facts[2].methods;const auto last=methods.back();for(int i=0;i<300;++i)methods.push_back(last);}
+    std::vector<reference::SourceView> sources;for(uint32_t i=0;i<files.size();++i)sources.push_back({i,0,&facts[i],*files[i]});
+    const auto owner=[&](const reference::EntityKey& key){
+        const auto& f=facts.at(key.source_index);if(key.relation==query::Relation::class_defs)return key.ordinal;
+        CHECK(key.relation==query::Relation::method_defs);return f.class_definition_by_type.at(f.method_refs.at(f.methods.at(key.ordinal).method_index).owner);
+    };
+    // Flags without a known reflection value: all but one member of the large class, and some members of the last two files.
+    {
+        const auto of=[&](uint32_t s,uint32_t m){return owner({s,m,query::Relation::method_defs});};
+        auto& methods=facts[2].methods;const auto large_class=of(2,uint32_t(methods.size()-1));bool first=true;
+        for(uint32_t m=0;m<methods.size();++m)if(of(2,m)==large_class){if(!first)methods[m].access_flags|=0x200;first=false;}
+        for(const uint32_t s:{3u,4u})for(size_t m=1;m<facts[s].methods.size();m+=3)facts[s].methods[m].access_flags|=0x200;
+    }
+    std::vector<std::vector<size_t>> members,readable;
+    for(uint32_t s=0;s<facts.size();++s){
+        members.emplace_back(facts[s].class_definitions.size());readable.emplace_back(facts[s].class_definitions.size());
+        for(uint32_t m=0;m<facts[s].methods.size();++m){
+            const auto c=owner({s,m,query::Relation::method_defs});++members[s].at(c);
+            readable[s].at(c)+=query::reflection_flags::project(facts[s].methods[m].access_flags,query::reflection_flags::Target::method).has_value();
+        }
+    }
+    const std::string_view slot="base";const std::string sides=R"("on":"local_owner","left":{"op":"scan","relation":"method_defs","where":{"name":{"op":"prefix","value":""}}},"right":{"op":"scan","relation":"class_defs"}})";
+    const std::string joined=R"([{"op":"label","label":"joined","input":{"op":"join",)"+sides+R"(},{"op":"label","label":"kept","input":{"op":"semi_join",)"+sides+"}]";
+    // The same groups from rows with expand paths, from rows that may or may not match in an incomplete scope, and from
+    // both kinds of rows. Groups that may or may not match are only counted: the result never holds them.
+    const std::string all=R"({"op":"scan","relation":"method_defs"})";
+    const std::string expanded=R"([{"op":"bounded_expand","input":)"+all+R"(,"min_depth":0,"max_depth":0,"max_visited":100000,"max_edges":100000,"max_paths":100000}])";
+    const std::string unknown=R"([{"op":"semi_join","on":"same_entity","left":)"+all+R"(,"right":{"op":"scan","relation":"method_defs","where":{"name":"absent"}}}])";
+    const std::string partly=R"([{"op":"scan","relation":"method_defs","where":{"flags":{"domain":"reflection","mode":"contains","value":0}}}])";
+    struct Range {size_t minimum,maximum;};size_t large=0,small=0,rejected=0,certain=0,doubtful=0,crossed=0;
+    for(const auto range:{Range{1,1000},Range{2,1000},Range{1,8},Range{2,8},Range{200,1000}})for(const bool complete:{true,false})for(const size_t workers:{size_t(1),size_t(4)})for(const auto* inputs:{&joined,&expanded,&unknown,&partly}){
+        if(inputs==&unknown&&complete)continue;
+        const reference::DatasetView data{sources,std::span(&slot,1),complete};
+        const auto json=R"({"schema_version":1,"max_results":1000,"relation":{"op":"group_by_owner","inputs":)"+*inputs+R"(,"min":)"+std::to_string(range.minimum)+R"(,"max":)"+std::to_string(range.maximum)+'}'+
+            (inputs==&partly?R"(,"required_capabilities":["reflection_flags_static","reflection_relational"])":"")+'}';
+        auto plan=[&]{try{return query::compile(json,plain,plain);}catch(const std::exception& e){std::fprintf(stderr,"%s: %s\n",json.c_str(),e.what());throw;}}();
+        std::vector<reference::EntityKey> expected;size_t accepted=0;
+        for(uint32_t s=0;s<members.size();++s)for(uint32_t c=0;c<members[s].size();++c)if(const auto n=members[s][c]){
+            const auto sure=inputs==&unknown?0:inputs==&partly?readable[s][c]:n;
+            if(n<range.minimum||sure>range.maximum){++rejected;continue;}
+            ++accepted;if(complete&&sure==n)expected.push_back({s,c,query::Relation::class_defs});
+            if(complete&&inputs==&partly){certain+=sure==n;doubtful+=sure<n;crossed+=n>range.maximum;}
+        }
+        Account account(uint64_t{1}<<30,0);AccountResource memory(account,MemoryKind::scratch);
+        {
+            reference::Progress progress;const auto result=reference::execute(data,plan,progress,&memory,{},{},nullptr,workers);CHECK(progress.graph.has_value());size_t groups=0;
+            for(const auto& node:progress.graph->nodes)if(node.op==query::RelOp::group_by_owner){++groups;CHECK(node.output_rows==accepted&&node.unknown_rows==accepted-expected.size());}
+            CHECK(groups==1&&result.rows.size()==expected.size());
+            for(size_t i=0;i<result.rows.size();++i){
+                const auto& row=result.rows[i];const auto key=row.key();CHECK(key==expected[i]&&!row.uncertain);
+                const auto own=[&](const reference::EntityKey& part){CHECK(part.source_index==key.source_index&&owner(part)==key.ordinal);};
+                const auto count=members.at(key.source_index).at(key.ordinal);std::vector<bool> seen(facts[key.source_index].methods.size());size_t distinct=0;
+                for(const auto& b:row.bindings){own(b.entity);if(b.entity.relation==query::Relation::method_defs&&!seen.at(b.entity.ordinal)){seen[b.entity.ordinal]=true;++distinct;}}
+                for(const auto& link:row.links){own(link.left);own(link.right);}
+                for(const auto& proof:row.proof_bindings)own(proof.binding.entity);
+                for(const auto& w:row.witnesses)own({w.source_index,w.entity_ordinal,w.entity_relation});
+                CHECK(distinct==count&&row.expand_paths.size()==(inputs==&expanded?count:0));
+                for(const auto& path:row.expand_paths){own(path.seed);own(path.endpoint);CHECK(!path.uncertain);}
+                if(inputs==&joined)CHECK(row.links.size()==2*count&&!row.proof_bindings.empty()&&row.witnesses.size()>=2*count);
+                if(count>256){++large;continue;}
+                ++small;CHECK(row.bindings.capacity()==row.bindings.size()&&row.links.capacity()==row.links.size()&&row.proof_bindings.capacity()==row.proof_bindings.size()&&row.witnesses.capacity()==row.witnesses.size());
+            }
+        }
+        CHECK(!account.total());
+    }
+    CHECK(large&&small&&rejected&&certain&&doubtful&&crossed);
+    std::printf("group members large=%zu small=%zu rejected=%zu certain=%zu doubtful=%zu crossed=%zu\n",large,small,rejected,certain,doubtful,crossed);
+}
+}
+
+// Two logical headers sharing one string area, laid out as by tests/fixtures/dex041/generate.py.
+Bytes make_041(){
+    Bytes b(448);
+    const auto at=[&](size_t offset,std::initializer_list<uint32_t> values,int size=4){Bytes piece;for(const auto value:values)put(piece,value,size);std::copy(piece.begin(),piece.end(),b.begin()+std::ptrdiff_t(offset));};
+    size_t id=240;
+    for(const std::string text:{"LA;","LB;","V","alpha","beta","hello"}){at(id,{uint32_t(b.size())});id+=4;b.push_back(uint8_t(text.size()));b.insert(b.end(),text.begin(),text.end());b.push_back(0);}
+    while(b.size()%4)b.push_back(0);
+    uint32_t maps[2];
+    for(uint32_t i=0;i<2;++i){
+        maps[i]=uint32_t(b.size());
+        const uint32_t items[][3]={{0,1,i*120},{1,6,240},{2,2,264+8*i},{3,1,280+12*i},{5,1,304+8*i},{6,1,320+32*i},{0x2001,1,384+24*i},{0x2000,1,432+8*i},{0x2002,6,448},{0x1000,1,maps[i]}};
+        put(b,uint32_t(std::size(items)),4);for(const auto& item:items){put(b,item[0],4);put(b,item[1],4);put(b,item[2],4);}
+    }
+    const auto size=uint32_t(b.size());
+    for(uint32_t i=0;i<2;++i){
+        at(264+8*i,{i,2});at(280+12*i,{2,1,0});at(304+8*i,{0,0},2);at(308+8*i,{3+i});
+        at(320+32*i,{0,1,UINT32_MAX,0,UINT32_MAX,0,432+8*i,0});
+        const uint32_t code=384+24*i;at(code,{1,0,0,0},2);at(code+8,{0,3});at(code+16,{0x001a,5,0x000e},2);
+        at(432+8*i,{0,0,1,0,0,9,(code&127)|128,code>>7},1);
+        const uint32_t h=i*120;at(h,{'d','e','x','\n','0','4','1',0},1);
+        at(h+32,{i?size-120:120,120,0x12345678,0,0,maps[i],6,240,2,264+8*i,1,280+12*i,0,0,1,304+8*i,1,320+32*i,0,0,size,h});
+    }
+    return b;
+}
+
+// Each header decodes the whole string area and drops most of it, so this parser must not keep blocks.
+void container_041(const std::vector<Bytes>& dexes){
+    const auto bytes=make_041();const auto size=uint32_t(bytes.size());
+    const dmg_dex041_open_options_v1 options{sizeof(options),DMG_ABI_VERSION,1,1,4,1u<<20,"parallel","base",nullptr};
+    const auto open_041=[&](const Engine& engine,int64_t fail_allocation=-1,bool* injected=nullptr){
+        dmg_snapshot* snapshot=nullptr;dmg_error error{};test_fail_allocation_after(fail_allocation);
+        const auto status=dmg_snapshot_open_dex041_copy_v1(engine.p,bytes.data(),bytes.size(),&options,&snapshot,&error);
+        if(injected)*injected=test_allocations_left<0;
+        test_fail_allocation_after(-1);
+        if(status!=DMG_OK){CHECK(!snapshot);if(fail_allocation<0&&status!=DMG_BUDGET_EXCEEDED)std::fprintf(stderr,"041: %d at %llu %s\n",int(status),static_cast<unsigned long long>(error.offset),error.message);return status;}
+        CHECK(snapshot);dmg_snapshot_overview overview{};CHECK(dmg_snapshot_get_overview(snapshot,&overview)==DMG_OK);
+        CHECK(overview.source_count==2&&overview.class_count==2&&overview.method_def_count==2&&overview.string_count==12&&overview.input_bytes==size);
+        dmg_dex041_source_info_v1 info{};std::string logical;
+        for(uint32_t i=0;i<2;++i){
+            CHECK(dmg_snapshot_get_dex041_source_info_v1(snapshot,i,&info,sizeof(info))==DMG_OK);
+            CHECK(info.source_index==i&&info.header_offset==i*120&&info.logical_file_size==(i?size-120:120)&&info.container_size==size&&info.logical_dex_id!=logical);logical=info.logical_dex_id;
+        }
+        CHECK(dmg_snapshot_get_dex041_source_info_v1(snapshot,2,&info,sizeof(info))==DMG_INVALID_ARGUMENT);
+        dmg_snapshot_release(snapshot);return status;
+    };
+    Engine engine;test_block_bytes=0;CHECK(open_041(engine)==DMG_OK&&engine.idle()&&!test_block_bytes);
+    CHECK(serial(engine,make_apk({dexes.front()})).status==DMG_OK&&test_block_bytes);  // The count does see an ordinary DEX.
+    int64_t points=0;
+    for(;;++points){
+        CHECK(points<100000);bool injected=false;const auto status=open_041(engine,points,&injected);CHECK(engine.idle());
+        if(!injected){CHECK(status==DMG_OK);break;}
+        CHECK(status==DMG_OUT_OF_MEMORY);
+    }
+    size_t refused=0;
+    for(uint64_t extra=1024;;extra+=1024){
+        CHECK(extra<(1u<<20));Engine small(engine.base+extra);const auto status=open_041(small);CHECK(small.idle());
+        if(status==DMG_OK)break;
+        CHECK(status==DMG_BUDGET_EXCEEDED);++refused;
+    }
+    CHECK(points>10&&refused);std::printf("041 allocation points=%lld refused budgets=%zu\n",static_cast<long long>(points),refused);
+}
+
+// The file grown to size by zeros before its map, which has to come last.
+Bytes padded(Bytes dex,size_t size){
+    const auto word=[&](size_t at){return uint32_t(dex[at])|uint32_t(dex[at+1])<<8|uint32_t(dex[at+2])<<16|uint32_t(dex[at+3])<<24;};
+    const auto set=[&](size_t at,uint32_t value){for(size_t i=0;i<4;++i)dex[at+i]=uint8_t(value>>(8*i));};
+    const auto map=word(52),count=word(map),extra=uint32_t(size-dex.size());
+    CHECK(size>dex.size()&&extra%4==0&&map+4+size_t{count}*12==dex.size());
+    for(size_t i=0;i<count;++i){const auto at=map+4+i*12;if((word(at)&0xffff)==0x1000)set(at+8,map+extra);}
+    set(32,uint32_t(size));set(52,map+extra);set(104,word(104)+extra);
+    dex.insert(dex.begin()+static_cast<std::ptrdiff_t>(map),extra,uint8_t{0});return dex;
+}
+void block_minimum(const Bytes& small){
+    Engine engine;const auto blocks=[&](const Bytes& dex){test_block_bytes=0;CHECK(serial(engine,make_apk({dex})).status==DMG_OK&&engine.idle());return test_block_bytes!=0;};
+    test_prepare_block_minimum=small.size()+1;CHECK(!blocks(small));test_prepare_block_minimum=small.size();CHECK(blocks(small));
+    test_prepare_block_minimum=SIZE_MAX;constexpr size_t minimum=size_t{1}<<20;  // The real limit.
+    CHECK(!blocks(small)&&!blocks(padded(small,minimum-4))&&blocks(padded(small,minimum)));
+    test_prepare_block_minimum=0;
 }
 
 int main(int argc,char** argv){
     CHECK(argc>=5);--argc;  // The last file is large enough for parsing to set the memory peak.
     std::vector<Bytes> dexes;for(int i=0;i<12;++i)dexes.push_back(load(argv[1+i%(argc-1)]));
+    test_prepare_block_minimum=0;  // The files here are small, but blocks are to be tested too.
     same_result(dexes);first_error(dexes);budget(dexes);budget(std::vector<Bytes>(12,load(argv[argc])));allocation_failures(dexes);descriptors(dexes);descriptor_digest(dexes);descriptor_inputs(dexes);advances(dexes);advances({load(argv[argc])},true);concurrent_opens(dexes);fused_queries(dexes);thread_limit(dexes);
     single_queries(dexes);
+    container_041(dexes);
+    block_minimum(dexes.front());
     row_table_limit(dexes.at(1));
+    group_members(dexes,load((std::filesystem::path(argv[1]).parent_path()/"extended"/"shared-items.dex").string().c_str()));
     row_conditions(dexes,load((std::filesystem::path(argv[1]).parent_path()/"extended"/"shared-items.dex").string().c_str()));
+    CHECK(!test_live_blocks);
     std::printf("parallel open OK, idle engine=%llu\n",static_cast<unsigned long long>(Engine().base));
 }

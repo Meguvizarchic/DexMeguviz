@@ -344,10 +344,17 @@ class GraphExecutor {
         }
         std::sort(members.begin(),members.end(),[&](const auto& a,const auto& b){work.charge();const auto c=key_compare(a.owner,b.owner);return c?c<0:a.input<b.input;});
         Rows groups(memory);
+        // Most owners are rejected below, so they share one set of buffers. Only small buffers are
+        // kept, so a large one was grown by its own group and leaves with it; small ones are copied.
+        constexpr size_t kept=256;
+        Candidate candidate(0,0,memory,query::Relation::class_defs);std::pmr::vector<EntityKey> known(memory),possible(memory);
+        const auto take=[&](auto& to,auto& from){if(from.capacity()<=kept)to.assign(from.begin(),from.end());else to=std::move(from);};
+        const auto trim=[&](auto& buffer,size_t limit){if(buffer.capacity()>limit)std::remove_reference_t<decltype(buffer)>(memory).swap(buffer);};
         for(size_t begin=0;begin<members.size();){
             size_t end=begin+1;while(end<members.size()&&key_compare(members[begin].owner,members[end].owner)==0){work.charge();++end;}
-            const auto owner=members[begin].owner;Candidate candidate(owner.source_index,owner.ordinal,memory,owner.relation);
-            std::pmr::vector<EntityKey> known(memory),possible(memory);bool uncertain=false;
+            const auto owner=members[begin].owner;candidate.source_index=owner.source_index;candidate.method_ordinal=owner.ordinal;
+            candidate.uncertain=false;candidate.bindings.clear();candidate.links.clear();candidate.proof_bindings.clear();candidate.witnesses.clear();
+            known.clear();possible.clear();bool uncertain=false;
             for(size_t i=begin;i<end;++i){work.charge();const auto& row=inputs[members[i].input];possible.push_back(row.key());if(!row.uncertain)known.push_back(row.key());uncertain|=row.uncertain;
                 candidate.bindings.push_back({query::none,row.key()});for(auto b:row.bindings){work.charge();candidate.bindings.push_back(b);}
                 add_links(candidate,row.links);add_proofs(candidate,row.proof_bindings);add_evidence(candidate,row.witnesses);
@@ -360,8 +367,14 @@ class GraphExecutor {
             if(known.size()<=node.maximum&&possible.size()>=node.minimum&&roles_match(candidate,node,possible)){
                 candidate.uncertain=uncertain||!source_complete;
                 if(!source_complete)progress.scope_derived_unknown=true;
-                bounded(groups.size()+1);groups.push_back(std::move(candidate));
-            }begin=end;
+                bounded(groups.size()+1);
+                Candidate row(owner.source_index,owner.ordinal,memory,owner.relation);row.uncertain=candidate.uncertain;
+                take(row.bindings,candidate.bindings);take(row.links,candidate.links);take(row.proof_bindings,candidate.proof_bindings);take(row.witnesses,candidate.witnesses);
+                row.expand_paths=std::move(candidate.expand_paths);groups.push_back(std::move(row));
+            }
+            trim(candidate.bindings,kept);trim(candidate.links,kept);trim(candidate.proof_bindings,kept);trim(candidate.witnesses,kept);
+            trim(known,kept);trim(possible,kept);trim(candidate.expand_paths,0);
+            begin=end;
         }return groups;
     }
     void reverse_join(Rows& left,Rows& right,const query::RelNode& node,Rows& output){

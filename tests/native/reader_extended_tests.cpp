@@ -12,9 +12,11 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <memory_resource>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -70,6 +72,18 @@ std::string container_error(uint32_t string_ids) {
     }
     put(56, 1); put(60, string_ids);
     try { (void)dexmeguviz::read_metadata_041(bytes, 0); }
+    catch (const dexmeguviz::ReadError& error) { return std::to_string(error.offset) + ' ' + error.what(); }
+    return {};
+}
+
+// The error for a file after some of its values are changed, with spare bytes behind its end.
+struct Change { size_t at; uint32_t value; int bytes = 4; };
+std::string metadata_error(const std::filesystem::path& path, std::initializer_list<Change> changes, size_t spare = 0) {
+    auto bytes = load(path);
+    const auto size = bytes.size();
+    for (const auto& change : changes) for (int i = 0; i < change.bytes; ++i) bytes.at(change.at + i) = static_cast<uint8_t>(change.value >> (8 * i));
+    bytes.resize(size + spare);
+    try { (void)dexmeguviz::read_metadata(std::span<const uint8_t>(bytes.data(), size)); }
     catch (const dexmeguviz::ReadError& error) { return std::to_string(error.offset) + ' ' + error.what(); }
     return {};
 }
@@ -163,6 +177,32 @@ int main(int argc, char** argv) {
         CHECK(container_error(120) == "120 041 data overlaps another logical header");
         CHECK(container_error(240) == "52 map is outside the data section");
         passed += 2;
+        std::cout << "checking where ranges and orders are rejected\n";
+        {
+            const auto fixtures = directory / ".." / "..";
+            const auto shared = directory / "shared-items.dex", annotations = fixtures / "annotations-general/classes.dex";
+            struct Rejected { std::filesystem::path path; std::initializer_list<Change> changes; const char* offset; size_t spare = 0; };
+            const std::string range = " range exceeds the containing section";
+            const auto check = [&](const Rejected& test) {
+                const auto error = metadata_error(test.path, test.changes, test.spare);
+                if (error != test.offset + range) throw std::runtime_error("expected " + (test.offset + range) + ", got " + error);
+                ++passed;
+            };
+            check({shared, {{52, 872}}, "872", 64});                  // the map, behind the end
+            check({shared, {{108, 388}, {104, 480}}, "324"});          // a table named by the header
+            check({shared, {{436, 100}}, "440"});                     // type list entries
+            check({shared, {{662, 100, 2}}, "676"});                  // try items
+            check({annotations, {{1976, 9}}, "1708"});                // annotation set
+            check({annotations, {{1632, 100}}, "1636"});              // its entries
+            check({annotations, {{1988, 2}}, "1716"});                // annotation set reference list
+            check({annotations, {{1708, 2}}, "1712"});                // its entries
+            check({annotations, {{2000, 5}}, "1812"});                // annotations directory
+            check({fixtures / "type_uses/array-type-uses.dex", {{748, 3}}, "372"});                   // type list
+            check({fixtures / "generated/branch-facts/branch-facts.dex", {{412, 2}}, "312"});         // code item
+            // Two string IDs naming the same text.
+            CHECK(metadata_error(shared, {{116, 442}}) == "442 string IDs are not strictly ordered by UTF-16 units");
+            ++passed;
+        }
         std::cout << "checking malformed metadata\n";
         const std::array<const char*, 17> malformed{
             "type-list-interior", "type-list-count-low", "type-list-count-high",
