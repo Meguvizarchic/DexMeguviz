@@ -740,6 +740,23 @@ void row_conditions(const std::vector<Bytes>& dexes,const Bytes& shared){
     }
     CHECK(rows);std::printf("row conditions cases=%zu compared=%zu rows=%zu\n",cases.size(),compared,rows);
 }
+// The outcomes kept per prototype for rules decided one by one share one limit per source,
+// however many rules a batch has.
+void row_table_limit(const Bytes& file){
+    constexpr size_t limit=size_t{4}<<20,prototypes=300000,rules=16;auto* plain=std::pmr::new_delete_resource();
+    std::vector<Facts> facts;facts.reserve(2);std::vector<reference::SourceView> sources;
+    for(uint32_t i=0;i<2;++i){facts.push_back(read_metadata(file,plain));const auto first=facts[i].prototypes.at(0);facts[i].prototypes.resize(prototypes,first);sources.push_back({i,0,&facts[i],file});}
+    const std::string_view slot="base";const reference::DatasetView data{sources,std::span(&slot,1),true};
+    const auto plan=query::compile(R"({"schema_version":1,"relation":"method_defs","where":{"all":[{"return_type":"V"},{"flags_contains":8}]}})",plain,plain);
+    Account account(uint64_t{1}<<30,0);AccountResource memory(account,MemoryKind::scratch);
+    {
+        std::vector<reference::Progress> progress(rules);std::vector<reference::Result> results;std::vector<reference::FusedMethodLane> lanes;results.reserve(rules);
+        for(size_t i=0;i<rules;++i){results.emplace_back(&memory);lanes.push_back({&plan,&progress[i],&results[i],&memory,{}});}
+        CHECK(reference::execute_fused_methods(data,lanes,nullptr,2));for(size_t i=0;i<rules;++i)CHECK(!lanes[i].error&&!results[i].rows.empty()&&results[i].rows.size()==results[0].rows.size());
+    }
+    std::printf("row tables peak=%llu\n",static_cast<unsigned long long>(account.peak()));
+    CHECK(!account.total()&&account.peak()>=prototypes*sizeof(uint32_t)&&account.peak()<=2*limit+(size_t{1}<<20));
+}
 }
 
 int main(int argc,char** argv){
@@ -747,6 +764,7 @@ int main(int argc,char** argv){
     std::vector<Bytes> dexes;for(int i=0;i<12;++i)dexes.push_back(load(argv[1+i%(argc-1)]));
     same_result(dexes);first_error(dexes);budget(dexes);budget(std::vector<Bytes>(12,load(argv[argc])));allocation_failures(dexes);descriptors(dexes);descriptor_digest(dexes);descriptor_inputs(dexes);advances(dexes);advances({load(argv[argc])},true);concurrent_opens(dexes);fused_queries(dexes);thread_limit(dexes);
     single_queries(dexes);
+    row_table_limit(dexes.at(1));
     row_conditions(dexes,load((std::filesystem::path(argv[1]).parent_path()/"extended"/"shared-items.dex").string().c_str()));
     std::printf("parallel open OK, idle engine=%llu\n",static_cast<unsigned long long>(Engine().base));
 }

@@ -647,7 +647,7 @@ public:
             if(!run&&kind==owner_key)owner_first|=bit;
         }
         while(at<items.size()&&plan.nodes[items[at]].demand_mask)++at;
-        if(at==items.size())add_lead(lane,plan);
+        if(at==items.size())add_lead(lane,plan);else partial|=bit;
         evaluators[lane]=&evaluator;
     }
     // The tables are optional: without memory for them only names reject methods.
@@ -663,8 +663,8 @@ public:
         try{for(size_t kind=0;kind<2;++kind)if(used[kind])tables[kind].resize(keys[kind]*stride);}
         catch(const std::bad_alloc&){disable();for(auto& table:tables){table.clear();table.shrink_to_fit();}}
     }
-    // Whether this rule can be rejected here at all.
-    bool covers(size_t lane)const noexcept{return ((screened>>lane)&1u)!=0;}
+    // Whether all metadata conditions of this rule are decided here.
+    bool covers(size_t lane)const noexcept{return (((screened&~partial)>>lane)&1u)!=0;}
     void disable()noexcept{screened=named;leading&=~(used[0]|used[1]);}
     // room holds each rule's remaining work; a rule without enough of it is not
     // rejected here and fails at its ordinary position.
@@ -857,7 +857,7 @@ private:
     std::array<Lead,max_lanes> leads{};uint32_t leading=0,calling=0,name_passed=0;
     std::array<std::array<std::span<const uint32_t>,max_lanes>,2> conditions{};
     std::array<Evaluator*,max_lanes> evaluators{};std::array<uint32_t,max_lanes> base{};std::array<uint32_t,2> used{};
-    uint32_t screened=0,owner_first=0,named=0;
+    uint32_t screened=0,owner_first=0,named=0,partial=0;
     std::array<std::u16string_view,max_lanes> names;std::array<uint32_t,max_lanes> name_work{};
     std::array<std::array<Range,max_lanes>,2> flattened{};std::array<Step,96> steps{};size_t step_count=0;
 };
@@ -866,15 +866,17 @@ private:
 // evaluator, the row itself included; anything else takes the ordinary path from the beginning.
 class RowScreen {
 public:
-    // Without keep nothing is allocated and every condition is decided per row.
-    RowScreen(const SourceView& source,query::Relation relation,const query::Plan& plan,uint32_t predicate,std::pmr::memory_resource* memory,bool keep):
+    // Tables take at most room bytes, which is reduced by what they use; without room nothing
+    // is allocated and every condition is decided per row.
+    RowScreen(const SourceView& source,query::Relation relation,const query::Plan& plan,uint32_t predicate,std::pmr::memory_resource* memory,size_t& room):
         facts(*source.facts),plan(plan),fields(relation==query::Relation::field_defs),tables{Table(memory),Table(memory)}{
         if((!fields&&relation!=query::Relation::method_defs)||facts.dex_version==41)return;
         uint32_t before=1;add(predicate,before);
         // The tables are optional: running out of memory for them changes nothing but speed.
-        if(keep)try{
+        try{
             for(size_t i=0;i<run_count;++i){auto& run=runs[i];if(run.key==MetadataScreen::no_key||!tables[run.key].empty())continue;
-                tables[run.key].resize(run.key==MetadataScreen::owner_key?facts.types.size():facts.prototypes.size());run.stored=true;}
+                const auto count=run.key==MetadataScreen::owner_key?facts.types.size():facts.prototypes.size();if(count>room/sizeof(uint32_t))continue;
+                tables[run.key].resize(count);run.stored=true;room-=count*sizeof(uint32_t);}
         }catch(const std::bad_alloc&){}
     }
     bool empty()const noexcept{return !run_count;}
@@ -1004,7 +1006,7 @@ bool scan_sources(std::span<const uint32_t> sources,const query::Plan& plan,Work
 template<class Visit>
 void scan_rows(const SourceView& source,query::Relation relation,uint32_t predicate,Work& own,std::pmr::memory_resource* memory,const Visit& visit){
     auto& units=own.progress.profile.work_units;const auto limit=own.plan.max_work;const auto count=relation_size(*source.facts,relation);
-    RowScreen screen(source,relation,own.plan,predicate,memory,true);const bool screened=!screen.empty();
+    size_t table_room=MetadataScreen::max_table_bytes;RowScreen screen(source,relation,own.plan,predicate,memory,table_room);const bool screened=!screen.empty();
     for(uint32_t ordinal=0;ordinal<count;++ordinal){
         if(!(ordinal&1023u))own.check();
         if(screened){auto room=limit-units;if(screen.reject(ordinal,room)){const auto before=units;units=limit-room;++own.progress.visited;if((before>>10)!=(units>>10))own.check();continue;}}
@@ -1161,12 +1163,14 @@ void scan_fused_sources(std::span<const SourceView> sources,uint64_t total,bool 
             live|=uint32_t{1}<<i;room[i]=lanes[i].plan->max_work-lanes[i].progress->profile.work_units;screen.add(i,*lanes[i].plan,*states[i].evaluator);
         }
         screen.prepare();
-        // Rules that start with other conditions, mostly flags, are rejected one by one. Tables
-        // for each of them could use up memory the scan itself needs later.
+        // Rules with other conditions, mostly flags, are rejected one by one. Their
+        // tables could use up memory the scan itself needs later, so only the parallel scan has
+        // them: the serial scan decides again whatever fails there.
+        size_t table_room=deferred?MetadataScreen::max_table_bytes:0;
         std::array<std::optional<RowScreen>,MetadataScreen::max_lanes> rows;uint32_t single=0;
         for(auto left=live;left;left&=left-1){
             const auto i=static_cast<size_t>(std::countr_zero(left));if(screen.covers(i))continue;
-            if(!rows[i].emplace(source,query::Relation::method_defs,*lanes[i].plan,lanes[i].plan->root,lanes[0].memory,false).empty())single|=uint32_t{1}<<i;
+            if(!rows[i].emplace(source,query::Relation::method_defs,*lanes[i].plan,lanes[i].plan->root,lanes[0].memory,table_room).empty())single|=uint32_t{1}<<i;
         }
         const auto count=relation_size(*source.facts,query::Relation::method_defs);
         // Rejected rules only spend room; their public counters are settled before
