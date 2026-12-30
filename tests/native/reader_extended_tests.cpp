@@ -88,6 +88,23 @@ std::string metadata_error(const std::filesystem::path& path, std::initializer_l
     return {};
 }
 
+struct Rejected { std::filesystem::path path; std::initializer_list<Change> changes; const char* offset; size_t spare = 0; };
+void check_range(const Rejected& test) {
+    const auto error = metadata_error(test.path, test.changes, test.spare), expected = test.offset + std::string(" range exceeds the containing section");
+    if (error != expected) throw std::runtime_error("expected " + expected + ", got " + error);
+}
+
+// Files that not every checkout has, so CTest names them on the command line.
+void check_annotation_and_type_ranges(const std::filesystem::path& annotations, const std::filesystem::path& types) {
+    check_range({annotations, {{1976, 9}}, "1708"});     // annotation set
+    check_range({annotations, {{1632, 100}}, "1636"});   // its entries
+    check_range({annotations, {{1988, 2}}, "1716"});     // annotation set reference list
+    check_range({annotations, {{1708, 2}}, "1712"});     // its entries
+    check_range({annotations, {{2000, 5}}, "1812"});     // annotations directory
+    check_range({types, {{748, 3}}, "372"});             // type list
+    std::cout << "PASS reader_ranges: 6 checks\n";
+}
+
 int main(int argc, char** argv) {
     try {
 #ifdef _MSC_VER
@@ -96,6 +113,7 @@ int main(int argc, char** argv) {
         _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
 #endif
         std::cout << std::unitbuf;
+        if (argc == 3) { check_annotation_and_type_ranges(argv[1], argv[2]); return 0; }
         CHECK(argc == 2);
         size_t passed = 0;
         std::cout << "checking bounded SLEB32\n";
@@ -179,26 +197,13 @@ int main(int argc, char** argv) {
         passed += 2;
         std::cout << "checking where ranges and orders are rejected\n";
         {
-            const auto fixtures = directory / ".." / "..";
-            const auto shared = directory / "shared-items.dex", annotations = fixtures / "annotations-general/classes.dex";
-            struct Rejected { std::filesystem::path path; std::initializer_list<Change> changes; const char* offset; size_t spare = 0; };
-            const std::string range = " range exceeds the containing section";
-            const auto check = [&](const Rejected& test) {
-                const auto error = metadata_error(test.path, test.changes, test.spare);
-                if (error != test.offset + range) throw std::runtime_error("expected " + (test.offset + range) + ", got " + error);
-                ++passed;
-            };
-            check({shared, {{52, 872}}, "872", 64});                  // the map, behind the end
-            check({shared, {{108, 388}, {104, 480}}, "324"});          // a table named by the header
-            check({shared, {{436, 100}}, "440"});                     // type list entries
-            check({shared, {{662, 100, 2}}, "676"});                  // try items
-            check({annotations, {{1976, 9}}, "1708"});                // annotation set
-            check({annotations, {{1632, 100}}, "1636"});              // its entries
-            check({annotations, {{1988, 2}}, "1716"});                // annotation set reference list
-            check({annotations, {{1708, 2}}, "1712"});                // its entries
-            check({annotations, {{2000, 5}}, "1812"});                // annotations directory
-            check({fixtures / "type_uses/array-type-uses.dex", {{748, 3}}, "372"});                   // type list
-            check({fixtures / "generated/branch-facts/branch-facts.dex", {{412, 2}}, "312"});         // code item
+            const auto shared = directory / "shared-items.dex";
+            check_range({shared, {{52, 872}}, "872", 64});            // the map, behind the end
+            check_range({shared, {{108, 388}, {104, 480}}, "324"});   // a table named by the header
+            check_range({shared, {{436, 100}}, "440"});               // type list entries
+            check_range({shared, {{662, 100, 2}}, "676"});            // try items
+            check_range({directory / ".." / "branch-facts/branch-facts.dex", {{412, 2}}, "312"});  // code item
+            passed += 5;
             // Two string IDs naming the same text.
             CHECK(metadata_error(shared, {{116, 442}}) == "442 string IDs are not strictly ordered by UTF-16 units");
             ++passed;
