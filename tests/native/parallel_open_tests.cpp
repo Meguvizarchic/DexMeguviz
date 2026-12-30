@@ -10,6 +10,8 @@
 // the one-by-one loop: same sources, same identities, same first error, no leaked budget.
 #include "dexmeguviz/dexmeguviz.h"
 #include "execution/budget/account.hpp"
+#include "execution/reference/evaluate.hpp"
+#include "facts/method_facts.hpp"
 #include "format/reader.hpp"
 #include "source/sha256.hpp"
 #include <algorithm>
@@ -471,31 +473,38 @@ void advances(const std::vector<Bytes>& dexes,bool limits_only=false){
         }
     }
 }
+void note_result(std::string& out,dmg_result* result){
+    const auto add=[&](uint64_t value){out+=std::to_string(value);out+=',';};
+    const auto text=[&](const uint16_t* data,uint64_t size){add(size);for(uint64_t i=0;i<size;++i)add(data[i]);};
+    dmg_result_info info{};dmg_query_profile p{};CHECK(dmg_result_get_info(result,&info)==DMG_OK&&dmg_result_get_profile(result,&p)==DMG_OK);
+    out+="\nrule ";
+    for(const uint64_t value:{uint64_t(info.execution_status),uint64_t(info.coverage),uint64_t(info.decision),uint64_t(info.reason),uint64_t(info.candidates_count),uint64_t(info.visited_methods),uint64_t(info.total_methods)})add(value);
+    for(const uint64_t value:{p.work_units,p.fact_requests,p.methods_decoded,p.code_units,p.string_pool_lookups,p.invoke_sites,p.field_uses,p.declared_fields,p.matches_seen,p.sort_comparisons,uint64_t(p.scope_source_count),uint64_t(p.scope_complete),uint64_t(p.order_verified)})add(value);
+    for(uint32_t row=0;row<info.candidates_count;++row){
+        dmg_method_row method{};dmg_source_info origin{};uint32_t witnesses=0;
+        CHECK(dmg_result_get_method(result,row,&method)==DMG_OK&&dmg_result_get_origin(result,row,&origin)==DMG_OK&&dmg_result_get_witness_count(result,row,&witnesses)==DMG_OK);
+        out+="\n row ";add(origin.source_index);out+=origin.dex.occurrence_id;add(method.method_index);add(method.code_offset);
+        text(method.owner,method.owner_length);text(method.name,method.name_length);text(method.prototype,method.prototype_length);
+        for(uint32_t i=0;i<witnesses;++i){dmg_witness w{};CHECK(dmg_result_get_witness(result,row,i,&w)==DMG_OK);
+            for(const auto value:{w.kind,w.node_id,w.matched,w.dex_pc,w.opcode,w.reference_index,w.reference_kind,w.extra_proto,w.code_units})add(value);}
+    }
+    dmg_result_release(result);
+}
+std::string run_alone(dmg_snapshot* snapshot,dmg_query* query){
+    dmg_result* result=nullptr;dmg_error error{};const auto status=dmg_query_execute(snapshot,query,&result,&error);
+    if(status!=DMG_OK){CHECK(!result);return "error "+std::to_string(status)+" rule 0 "+error.message;}
+    std::string out;note_result(out,result);return out;
+}
 // A fused batch scans the DEX entries on several threads. Rows, witnesses, counters and
 // limits must match the one-thread scan and separate scalar runs, however many threads start.
 std::string run_batch(dmg_snapshot* snapshot,const std::vector<dmg_query*>& queries,uint32_t flags){
     dmg_multi_options_v1 options{sizeof(options),DMG_ABI_VERSION,1u<<20,1000000,flags,0};
     dmg_multi_batch_v1* batch=nullptr;uint32_t failed=0;dmg_error error{};std::string out;
-    const auto add=[&](uint64_t value){out+=std::to_string(value);out+=',';};
-    const auto text=[&](const uint16_t* data,uint64_t size){add(size);for(uint64_t i=0;i<size;++i)add(data[i]);};
     const auto status=dmg_multi_execute_v1(snapshot,queries.data(),uint32_t(queries.size()),&options,&batch,&failed,&error);
     // One rule over its limit fails the whole batch and names that rule.
     if(status!=DMG_OK){CHECK(!batch);return "error "+std::to_string(status)+" rule "+std::to_string(failed)+" "+error.message;}
     for(uint32_t rule=0;rule<queries.size();++rule){
-        dmg_result* result=nullptr;CHECK(dmg_multi_batch_get_result_v1(batch,rule,&result)==DMG_OK);
-        dmg_result_info info{};dmg_query_profile p{};CHECK(dmg_result_get_info(result,&info)==DMG_OK&&dmg_result_get_profile(result,&p)==DMG_OK);
-        out+="\nrule ";
-        for(const uint64_t value:{uint64_t(info.execution_status),uint64_t(info.coverage),uint64_t(info.decision),uint64_t(info.reason),uint64_t(info.candidates_count),uint64_t(info.visited_methods),uint64_t(info.total_methods)})add(value);
-        for(const uint64_t value:{p.work_units,p.fact_requests,p.methods_decoded,p.code_units,p.string_pool_lookups,p.invoke_sites,p.field_uses,p.declared_fields,p.matches_seen,p.sort_comparisons,uint64_t(p.scope_source_count),uint64_t(p.scope_complete),uint64_t(p.order_verified)})add(value);
-        for(uint32_t row=0;row<info.candidates_count;++row){
-            dmg_method_row method{};dmg_source_info origin{};uint32_t witnesses=0;
-            CHECK(dmg_result_get_method(result,row,&method)==DMG_OK&&dmg_result_get_origin(result,row,&origin)==DMG_OK&&dmg_result_get_witness_count(result,row,&witnesses)==DMG_OK);
-            out+="\n row ";add(origin.source_index);out+=origin.dex.occurrence_id;add(method.method_index);add(method.code_offset);
-            text(method.owner,method.owner_length);text(method.name,method.name_length);text(method.prototype,method.prototype_length);
-            for(uint32_t i=0;i<witnesses;++i){dmg_witness w{};CHECK(dmg_result_get_witness(result,row,i,&w)==DMG_OK);
-                for(const auto value:{w.kind,w.node_id,w.matched,w.dex_pc,w.opcode,w.reference_index,w.reference_kind,w.extra_proto,w.code_units})add(value);}
-        }
-        dmg_result_release(result);
+        dmg_result* result=nullptr;CHECK(dmg_multi_batch_get_result_v1(batch,rule,&result)==DMG_OK);note_result(out,result);
     }
     dmg_multi_batch_release_v1(batch);return out;
 }
@@ -516,6 +525,14 @@ void fused_queries(const std::vector<Bytes>& dexes){
             CHECK(status==DMG_OK);queries.push_back(query);
         }
         std::string expected;{Mode mode(1);expected=run_batch(snapshot,queries,DMG_MULTI_FUSE_METHOD_ENUM_V1);CHECK(expected==run_batch(snapshot,queries,0));}
+        // One query alone takes the fused path too; an unfused batch of one is the scalar run.
+        for(auto* query:queries){
+            const auto alone=run_batch(snapshot,{query},0);
+            // A batch names its failed rule in its own words, so only the status is compared here.
+            const auto same=[&]{const auto got=run_alone(snapshot,query);return alone.starts_with("error ")?got.starts_with(alone.substr(0,alone.find(" rule"))):got==alone;};
+            {Mode mode(1);CHECK(same());}
+            for(size_t threads:{size_t(0),size_t(1),SIZE_MAX}){Mode mode(4,threads);CHECK(same());}
+        }
         rows+=expected.find("\n row ")!=std::string::npos;errors+=expected.starts_with("error ");
         for(int repeat=0;repeat<10;++repeat)for(size_t threads:{size_t(0),size_t(1),size_t(2),SIZE_MAX}){
             Mode mode(4,threads);CHECK(run_batch(snapshot,queries,DMG_MULTI_FUSE_METHOD_ENUM_V1)==expected);
@@ -549,8 +566,196 @@ void thread_limit(const std::vector<Bytes>& dexes){
         test_prepare_threads_started=0;CHECK(matches(open(engine,apk),expected));CHECK(test_prepare_threads_started==2*extra);
         test_prepare_threads_started=0;CHECK(matches(open_fds(engine,{&file}),expected));CHECK(test_prepare_threads_started==2*extra);
         test_prepare_threads_started=0;CHECK(run_batch(snapshot,{query,query},DMG_MULTI_FUSE_METHOD_ENUM_V1)==rows);CHECK(test_prepare_threads_started==extra);
+        test_prepare_threads_started=0;dmg_result* result=nullptr;CHECK(dmg_query_execute(snapshot,query,&result,&error)==DMG_OK);CHECK(test_prepare_threads_started==extra);dmg_result_release(result);
     }
     dmg_query_release(query);dmg_snapshot_release(snapshot);CHECK(engine.idle());
+}
+// Every internal field of one query run, or its error with the counters reached.
+template<class... T> void note(std::string& s,T... values){((s+=std::to_string(static_cast<uint64_t>(values)),s+=','),...);}
+void note_key(std::string& s,const reference::EntityKey& k){note(s,k.source_index,k.ordinal,k.relation,k.dex_pc);}
+void note_binding(std::string& s,const reference::Binding& b){note(s,b.label,b.path_length);note_key(s,b.entity);for(uint32_t i=0;i<b.path_length;++i)note(s,b.path[i]);}
+std::string describe(const reference::Progress& p){
+    std::string s;const auto& f=p.profile;
+    note(s,p.visited,p.total,p.scope_source_count,p.scope_complete,p.order_verified,p.scope_derived_unknown,f.work_units,f.fact_requests,f.methods_decoded,f.code_units,
+        f.string_pool_lookups,f.invoke_sites,f.field_uses,f.declared_fields,f.matches_seen,f.sort_comparisons,f.unknown_rows,p.graph.has_value());
+    if(p.graph){const auto& g=*p.graph;note(s,g.identity_count,g.root_node,g.entity_total,g.entity_visited,g.method_total,g.method_visited,g.events_collected);
+        for(const auto& n:g.nodes){s+=" node ";note(s,n.node,n.op,n.input_rows,n.output_rows,n.unknown_rows,n.visited_rows,n.total_rows,n.scan_domain,n.attempted_methods,n.no_body_methods,n.decoded_methods,n.emitted_events,n.code_units,n.complete);}}
+    return s;
+}
+std::string describe(const reference::Result& r){
+    std::string s="\nresult ";note(s,r.rows.size(),r.result_limit,r.unique_one_limit_pending);for(const auto i:r.scope_sources)note(s,i);
+    for(const auto& c:r.rows){s+="\n row ";note_key(s,c.key());note(s,c.uncertain);
+        for(const auto& b:c.bindings){s+=" b ";note_binding(s,b);}
+        for(const auto& l:c.links){s+=" l ";note(s,l.node,l.key);note_key(s,l.left);note_key(s,l.right);}
+        for(const auto& b:c.proof_bindings){s+=" p ";note(s,b.node);note_binding(s,b.binding);}
+        for(const auto& w:c.witnesses){s+=" w ";note(s,w.kind,w.node,w.matched,w.dex_pc,w.opcode,w.reference_index,w.reference_kind,w.extra_proto,w.code_units,w.relation_node,w.source_index,w.entity_ordinal,w.entity_relation,w.entity_pc);}}
+    return s;
+}
+struct Ran {std::string text;uint64_t work=0;size_t rows=0;bool failed=false,cancelled=false,exhausted=false;};
+size_t fused_alone=0;
+Ran run_one(const reference::DatasetView& data,const query::Plan& plan,size_t workers,uint64_t owned=1u<<30,reference::Cancel cancel={},bool fused=false){
+    Ran out;Account account(owned,0);AccountResource memory(account,MemoryKind::scratch);
+    {
+        reference::Progress progress;std::string end;
+        const auto execute=[&]{
+            if(fused){
+                reference::Result alone(&memory);reference::FusedMethodLane lane{&plan,&progress,&alone,&memory,{}};
+                if(reference::execute_fused_methods(data,{&lane,1},nullptr,workers)){++fused_alone;if(lane.error)std::rethrow_exception(lane.error);return alone;}
+            }
+            return reference::execute(data,plan,progress,&memory,cancel,{},nullptr,workers);
+        };
+        try{const auto result=execute();end=describe(result);out.rows=result.rows.size();}
+        catch(const query::Error& e){out.failed=true;out.cancelled=e.code==query::ErrorCode::cancelled;end="\nquery "+std::to_string(int(e.code))+' '+e.what();}
+        catch(const instructions::DecodeError& e){out.failed=true;out.cancelled=e.code==instructions::DecodeCode::cancelled;end="\ndecode "+std::to_string(int(e.code))+' '+std::to_string(e.dex_offset)+' '+std::to_string(e.dex_pc)+' '+e.what();}
+        catch(const std::bad_alloc& e){out.failed=out.exhausted=true;end=std::string("\nmemory ")+e.what();}
+        out.text=describe(progress)+end;out.work=progress.profile.work_units;
+    }
+    CHECK(!account.total());return out;
+}
+void same_run(const Ran& got,const Ran& expected,const std::string& what){
+    if(got.text==expected.text)return;
+    std::fprintf(stderr,"%s\ngot %.900s\nexpected %.900s\n",what.c_str(),got.text.c_str(),expected.text.c_str());CHECK(!"parallel run differs");
+}
+// One query scans its sources on several threads. Rows, witnesses, counters, limits and
+// errors must match the one-thread scan, however many threads start.
+void single_queries(const std::vector<Bytes>& dexes){
+    auto damaged=dexes;auto* plain=std::pmr::new_delete_resource();size_t broken=0;
+    // An undefined opcode in the first body of two later sources.
+    for(const size_t at:{size_t(6),size_t(11)}){
+        const auto facts=read_metadata(damaged.at(at),plain);
+        for(const auto& method:facts.methods)if(method.code_offset){damaged[at].at(size_t(method.code_offset)+16)=0x3e;++broken;break;}
+    }
+    CHECK(broken==2);
+    const std::string scan=R"({"op":"scan","relation":")";
+    const std::string methods=scan+R"(method_defs"})",classes=scan+R"(class_defs"})",fields=scan+R"(field_defs"})";
+    const std::string uses=scan+R"(method_defs","where":{"name":"uses"}})",strings=scan+R"(method_defs","where":{"using_strings":{"any":[{"op":"contains","value":"string"}]}}})";
+    const std::string second=scan+R"(method_defs","scope":{"slots":["split"]}})";
+    const std::string relations[]={R"("method_defs","where":{"using_strings":{"any":[{"op":"contains","value":"string"}]}})",R"("method_defs","where":{"name":"uses"})",R"("class_defs")",R"("field_defs")",
+        methods,strings,classes,second,R"({"op":"label","input":)"+uses+R"(,"label":"role"})",R"({"op":"union","inputs":[)"+uses+','+strings+R"(],"semantics":"set","identity":"entity"})",
+        R"({"op":"filter","input":)"+methods+R"(,"where":{"name":"uses"}})",R"({"op":"group_by_owner","inputs":[)"+methods+','+fields+R"(]})",
+        // Rows rejected by their kind, flags, prototype or field type before the ordinary evaluator.
+        R"("method_defs","where":{"all":[{"kind":"normal"},{"flags_contains":8},{"return_type":"V"},{"param_count":0}]})",
+        R"("method_defs","where":{"all":[{"not":{"flags_contains":8}},{"all":[{"kind":"normal"},{"owner":{"op":"prefix","value":"L"}}]},{"return_type":"V"}]})",
+        R"("method_defs","where":{"all":[{"flags":{"domain":"reflection","mode":"contains","value":8}},{"all":[{"kind":"normal"},{"return_type":"V"}]}]},"required_capabilities":["reflection_flags_static"])",
+        R"("method_defs","where":{"flags":{"domain":"reflection","mode":"contains","value":32}},"required_capabilities":["reflection_flags_static"])",
+        R"("method_defs","where":{"not":{"flags":{"domain":"reflection","mode":"contains","value":8}}},"required_capabilities":["reflection_flags_static"])",
+        R"("field_defs","where":{"all":[{"not":{"flags":{"domain":"reflection","mode":"contains","value":8}}},{"type":"I"}]},"required_capabilities":["reflection_flags_static"])",
+        R"("field_defs","where":{"type":"I"})",R"("field_defs","where":{"all":[{"name":"shared"},{"flags_contains":8},{"type":"J"},{"owner":{"op":"prefix","value":"Lcatalog/"}}]})",
+        scan+R"(field_defs","where":{"any":[{"type":"J"},{"type":"I"}]}})",scan+R"(field_defs","where":{"all":[{"flags_exact":1},{"type":"I"},{"owner":"Lcatalog/Base;"}]}})",
+        scan+R"(method_defs","where":{"all":[{"kind":"normal"},{"flags_contains":8},{"using_strings":{"any":[{"op":"contains","value":"string"}]}}]}})",
+        R"({"op":"group_by_owner","inputs":[)"+scan+R"(field_defs","where":{"type":"I"}},)"+scan+R"(method_defs","where":{"all":[{"kind":"normal"},{"prototype":"()V"}]}}]})"};
+    size_t compared=0,rows=0,limited=0,corrupt=0,started=0;
+    for(const auto* files:{&dexes,&std::as_const(damaged)}){
+        std::vector<Facts> facts;facts.reserve(files->size());for(const auto& file:*files)facts.push_back(read_metadata(file,plain));
+        // Flags whose reflection value is unknown or differs from the stored bits.
+        for(auto& file:facts){
+            if(!file.methods.empty()){file.methods.front().access_flags|=0x20000;file.methods.back().access_flags|=0x20;}
+            if(!file.field_definitions.empty())file.field_definitions.back().access_flags|=0x20;
+        }
+        std::vector<reference::SourceView> sources;for(uint32_t i=0;i<files->size();++i)sources.push_back({i,i%2,&facts[i],(*files)[i]});
+        const std::string_view slots[]={"base","split"};
+        for(const bool complete:{true,false})for(const auto& relation:relations){
+            const reference::DatasetView data{sources,slots,complete};const auto json=R"({"schema_version":1,"relation":)"+relation+'}';
+            auto plan=[&]{try{return query::compile(json,plain,plain);}catch(const std::exception& e){std::fprintf(stderr,"%s: %s\n",json.c_str(),e.what());throw;}}();
+            const auto check=[&](const std::string& what){
+                const auto expected=run_one(data,plan,1);same_run(run_one(data,plan,4),expected,json+' '+what);
+                for(const size_t workers:{size_t(1),size_t(4)})same_run(run_one(data,plan,workers,1u<<30,{},true),expected,json+" fused "+what);++compared;limited+=expected.failed;return expected;
+            };
+            const auto full=check("full");rows+=full.rows;corrupt+=full.failed;test_prepare_threads_started=0;
+            for(int repeat=0;repeat<5;++repeat)for(const size_t workers:{size_t(2),size_t(4)})for(const size_t threads:{size_t(0),size_t(1),SIZE_MAX}){
+                Mode mode(0,threads);same_run(run_one(data,plan,workers),full,json);++compared;
+            }
+            started+=test_prepare_threads_started;
+            const auto work=plan.max_work;const auto step=std::max<uint64_t>(1,full.work/60);
+            for(uint64_t left=0;left<=full.work+step;left+=step){plan.max_work=std::max<uint64_t>(1,left);check("max_work "+std::to_string(plan.max_work));}
+            for(const auto left:{full.work-1,full.work,full.work+1}){plan.max_work=left;check("max_work "+std::to_string(left));}
+            plan.max_work=work;
+            const auto results=plan.max_results;for(const size_t n:{size_t(1),size_t(3),full.rows-1,full.rows,full.rows+1})if(n&&n<=results){plan.max_results=uint32_t(n);check("max_results "+std::to_string(n));}plan.max_results=results;
+            const auto middle=plan.max_intermediate_rows;for(const uint32_t n:{1u,2u,5u,20u,60u}){plan.max_intermediate_rows=n;check("max_intermediate_rows "+std::to_string(n));}plan.max_intermediate_rows=middle;
+            // Too little memory for several threads must still leave the one-thread result.
+            for(uint64_t owned=256;owned<(uint64_t(1)<<22);owned+=owned/3){
+                const auto one=run_one(data,plan,1,owned),many=run_one(data,plan,4,owned);
+                // The text of a memory error names the bytes owned at that moment, which may differ.
+                if(many.text!=full.text)CHECK(one.exhausted&&many.exhausted);
+            }
+            for(int64_t n=0;n<200;++n){
+                test_fail_allocation_after(n);const auto many=run_one(data,plan,4);const bool injected=test_allocations_left<0;test_fail_allocation_after(-1);
+                CHECK(many.failed||many.text==full.text);if(!injected)break;
+            }
+            for(const int checks:{0,1,5,50,500}){
+                std::atomic<int> left{checks};const auto many=run_one(data,plan,4,1u<<30,{[](void* p)noexcept{return static_cast<std::atomic<int>*>(p)->fetch_sub(1)<=0;},&left});
+                CHECK(many.cancelled||many.text==full.text);
+            }
+        }
+    }
+    CHECK(rows&&limited&&corrupt&&started&&fused_alone);std::printf("single queries compared=%zu rows=%zu limited=%zu corrupt=%zu threads=%zu\n",compared,rows,limited,corrupt,started);
+}
+// Conditions decided without the ordinary evaluator, alone and combined, on rows with several
+// prototypes per owner, unknown flags and owners without a class definition. The one-thread
+// scan always takes the ordinary path.
+void row_conditions(const std::vector<Bytes>& dexes,const Bytes& shared){
+    auto* plain=std::pmr::new_delete_resource();const std::vector<const Bytes*> files{&dexes.at(1),&dexes.at(3),&shared,&shared,&dexes.at(3)};
+    std::vector<Facts> facts;facts.reserve(files.size());for(const auto* file:files)facts.push_back(read_metadata(*file,plain));
+    auto& methods=facts[3];methods.methods.front().access_flags|=0x20;methods.field_definitions.front().access_flags|=0x100;
+    methods.class_definition_by_type.at(methods.method_refs[methods.methods.back().method_index].owner)=UINT32_MAX;
+    auto& fields=facts[4];fields.class_definition_by_type.at(fields.field_refs[fields.field_definitions.back().field_ref_index].owner)=UINT32_MAX;
+    std::vector<reference::SourceView> sources;for(uint32_t i=0;i<files.size();++i)sources.push_back({i,i%2,&facts[i],*files[i]});
+    const std::string_view slots[]={"base","split"};const reference::DatasetView data{sources,slots,true};
+    const auto reflection=[](const char* key,const char* mode,int value){return std::string("{\"")+key+R"(":{"domain":"reflection","mode":")"+mode+R"(","value":)"+std::to_string(value)+"}}";};
+    const auto unknown=reflection("flags","contains",1024);
+    struct Case {const char* relation;std::string where;};
+    std::vector<Case> cases;
+    for(const char* where:{
+        // The owner decides nothing about the prototype, and a rejected owner ends the row.
+        R"({"all":[{"owner":{"op":"prefix","value":"Lsample/"}},{"param_count":1}]})",R"({"all":[{"owner":{"op":"prefix","value":"Labsent/"}},{"return_type":"J"}]})",
+        R"({"all":[{"owner":"Lsample/Base;"},{"prototype":{"op":"contains","value":"I)V"}}]})",R"({"all":[{"parameter":{"index":0,"type":"J"}},{"parameter":{"index":1,"type":"I"}}]})",
+        R"({"all":[{"name":{"op":"exact","value":"GAMMA","ascii_case_insensitive":true}},{"param_count":{"min":0,"max":1}}]})",
+        R"({"superclass":"Lsample/Base;"})",R"({"not":{"superclass":"Ljava/lang/Object;"}})",R"({"all":[{"flags_contains":8},{"superclass":"Lsample/Base;"}]})",
+        R"({"direct_interface":"Lsample/Marker;"})",R"({"not":{"direct_interface":"Labsent;"}})",R"({"any":[{"superclass":"Labsent;"},{"name":"absent"}]})",
+        // A group with a body condition comes after all metadata conditions.
+        R"({"all":[{"all":[{"name":"uses"},{"using_strings":{"any":[{"op":"contains","value":"string"}]}}]},{"flags_contains":8}]})"})cases.push_back({"method_defs",where});
+    for(const char* where:{R"({"all":[{"owner":{"op":"prefix","value":"Lcatalog/"}},{"type":"I"}]})",R"({"all":[{"owner":{"op":"prefix","value":"Labsent/"}},{"type":"Z"}]})",
+        R"({"superclass":"Lcatalog/Base;"})",R"({"direct_interface":"Lcatalog/InterfaceA;"})",R"({"any":[{"direct_interface":"Labsent;"},{"name":"absent"}]})"})cases.push_back({"field_defs",where});
+    for(const char* relation:{"method_defs","field_defs"}){
+        for(const char* mode:{"contains","exact","any"})for(const int value:{1,1024,1025})
+            cases.push_back({relation,std::string(R"({"owner_flags":{"domain":"dex","mode":")")+mode+R"(","value":)"+std::to_string(value)+"}}"});
+        for(const auto& where:{unknown,"{\"not\":"+unknown+'}',"{\"any\":["+unknown+R"(,{"name":"absent"}]})","{\"all\":["+unknown+R"(,{"name":{"op":"prefix","value":""}}]})",
+            "{\"not\":{\"all\":["+unknown+R"(,{"name":{"op":"prefix","value":"a"}}]}})",reflection("flags","exact",9),reflection("flags","any",2),reflection("owner_flags","contains",1)})cases.push_back({relation,where});
+    }
+    size_t compared=0,rows=0;
+    for(const auto& item:cases)for(const bool graph:{false,true}){
+        const bool projected=item.where.find("\"reflection\"")!=std::string::npos;
+        const auto condition=std::string("\"")+item.relation+R"(","where":)"+item.where;
+        const auto json=R"({"schema_version":1,"relation":)"+(graph?R"({"op":"scan","relation":)"+condition+'}':condition)+
+            (!projected?"":graph?R"(,"required_capabilities":["reflection_flags_static","reflection_relational"])":R"(,"required_capabilities":["reflection_flags_static"])")+'}';
+        auto plan=[&]{try{return query::compile(json,plain,plain);}catch(const std::exception& e){std::fprintf(stderr,"%s: %s\n",json.c_str(),e.what());throw;}}();
+        const auto check=[&](uint64_t limit){
+            plan.max_work=limit;const auto what=json+" max_work "+std::to_string(limit);const auto expected=run_one(data,plan,1);
+            same_run(run_one(data,plan,4),expected,what);for(const size_t workers:{size_t(1),size_t(4)})same_run(run_one(data,plan,workers,1u<<30,{},true),expected,what+" fused");
+            ++compared;return expected;
+        };
+        const auto full=check(plan.max_work);CHECK(!full.failed);rows+=full.rows;const auto step=std::max<uint64_t>(1,full.work/80);
+        for(uint64_t limit=1;limit<full.work;limit+=step)check(limit);
+        for(const auto limit:{full.work-1,full.work,full.work+1})check(limit);
+    }
+    CHECK(rows);std::printf("row conditions cases=%zu compared=%zu rows=%zu\n",cases.size(),compared,rows);
+}
+// The outcomes kept per prototype for rules decided one by one share one limit per source,
+// however many rules a batch has.
+void row_table_limit(const Bytes& file){
+    constexpr size_t limit=size_t{4}<<20,prototypes=300000,rules=16;auto* plain=std::pmr::new_delete_resource();
+    std::vector<Facts> facts;facts.reserve(2);std::vector<reference::SourceView> sources;
+    for(uint32_t i=0;i<2;++i){facts.push_back(read_metadata(file,plain));const auto first=facts[i].prototypes.at(0);facts[i].prototypes.resize(prototypes,first);sources.push_back({i,0,&facts[i],file});}
+    const std::string_view slot="base";const reference::DatasetView data{sources,std::span(&slot,1),true};
+    const auto plan=query::compile(R"({"schema_version":1,"relation":"method_defs","where":{"all":[{"return_type":"V"},{"flags_contains":8}]}})",plain,plain);
+    Account account(uint64_t{1}<<30,0);AccountResource memory(account,MemoryKind::scratch);
+    {
+        std::vector<reference::Progress> progress(rules);std::vector<reference::Result> results;std::vector<reference::FusedMethodLane> lanes;results.reserve(rules);
+        for(size_t i=0;i<rules;++i){results.emplace_back(&memory);lanes.push_back({&plan,&progress[i],&results[i],&memory,{}});}
+        CHECK(reference::execute_fused_methods(data,lanes,nullptr,2));for(size_t i=0;i<rules;++i)CHECK(!lanes[i].error&&!results[i].rows.empty()&&results[i].rows.size()==results[0].rows.size());
+    }
+    std::printf("row tables peak=%llu\n",static_cast<unsigned long long>(account.peak()));
+    CHECK(!account.total()&&account.peak()>=prototypes*sizeof(uint32_t)&&account.peak()<=2*limit+(size_t{1}<<20));
 }
 }
 
@@ -558,5 +763,8 @@ int main(int argc,char** argv){
     CHECK(argc>=5);--argc;  // The last file is large enough for parsing to set the memory peak.
     std::vector<Bytes> dexes;for(int i=0;i<12;++i)dexes.push_back(load(argv[1+i%(argc-1)]));
     same_result(dexes);first_error(dexes);budget(dexes);budget(std::vector<Bytes>(12,load(argv[argc])));allocation_failures(dexes);descriptors(dexes);descriptor_digest(dexes);descriptor_inputs(dexes);advances(dexes);advances({load(argv[argc])},true);concurrent_opens(dexes);fused_queries(dexes);thread_limit(dexes);
+    single_queries(dexes);
+    row_table_limit(dexes.at(1));
+    row_conditions(dexes,load((std::filesystem::path(argv[1]).parent_path()/"extended"/"shared-items.dex").string().c_str()));
     std::printf("parallel open OK, idle engine=%llu\n",static_cast<unsigned long long>(Engine().base));
 }

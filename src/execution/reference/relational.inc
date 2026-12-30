@@ -18,7 +18,7 @@ class GraphExecutor {
     std::pmr::memory_resource* memory;Result result;CandidateSink sink;FactsCache* cache;const query::RelNode* cache_scope;
     // Eligibility proves Unique root keys cannot repeat; Exists needs no
     // deduplication. No additional identity comparisons affect max_work.
-    size_t offered=0;
+    size_t offered=0,workers=1;
     void offer(const Candidate& candidate){
         if(!sink.accept)return;
         auto& metric=progress.graph->nodes[plan.relation_root];++metric.output_rows;
@@ -639,6 +639,23 @@ class GraphExecutor {
         if(node.expand_output==query::ExpandOutput::endpoints)distinct(output,query::Identity::entity);
         return output;
     }
+    // The entity scan below on several threads; false leaves everything to it.
+    bool scan_entities(const query::RelNode& node,OperatorProfile& metric,Stage& out){
+        if(workers<2||query::is_use_relation(node.relation)||plan.has_inherited_predicate||sink.accept||cache)return false;
+        const auto charged=progress.profile.work_units;const auto visited=progress.visited;
+        std::pmr::vector<uint32_t> sources(memory);
+        try{sources.reserve(data.sources.size());for(const auto& source:data.sources)if(selected(source,node))sources.push_back(source.source_index);}
+        catch(...){sources.clear();} // The serial scan reports it in its own order.
+        if(!scan_sources(sources,plan,work,plan.max_intermediate_rows,out.rows,memory,workers,[&](uint32_t at,Work& own,Rows& rows){
+            const auto& source=data.sources[at];Evaluator evaluator(source,plan,own,memory,nullptr,out.source_complete);
+            scan_rows(source,node.relation,node.predicate,own,memory,[&](uint32_t ordinal){
+                const auto value=evaluator.run(ordinal,node.predicate,node.relation,node.stable_id);if(value==Truth::no)return;
+                bounded(rows.size()+1);Candidate row(at,ordinal,memory,node.relation);row.uncertain=value==Truth::unknown;row.witnesses=std::move(evaluator.proof);rows.push_back(std::move(row));
+            });
+        })){progress.profile.work_units=charged;return false;}
+        const uint64_t added=progress.visited-visited;progress.graph->entity_visited+=added;metric.visited_rows+=added;metric.input_rows+=added;
+        return true;
+    }
     Stage execute_node(uint32_t index){
         work.check();const auto& node=plan.relations[index];auto& metric=progress.graph->nodes[index];Stage out(memory);out.source_complete=source_complete(index);
         struct ScopeContext {GraphExecutor* executor;uint32_t node;};
@@ -649,7 +666,7 @@ class GraphExecutor {
         InheritanceScope inheritance(data,{},work,memory,select_scope,&scope_context);
         using Op=query::RelOp;
         if(node.op==Op::scan){
-            for(const auto& source:data.sources){if(!selected(source,node))continue;
+            if(!scan_entities(node,metric,out))for(const auto& source:data.sources){if(!selected(source,node))continue;
                 if(query::is_use_relation(node.relation)){scan_uses(source,node,metric,out.rows,index==plan.relation_root);continue;}
                 Evaluator evaluator(source,plan,work,memory,plan.has_inherited_predicate?&inheritance:nullptr,out.source_complete,cache,cache_scope);
                 for(uint32_t ordinal=0;ordinal<relation_size(*source.facts,node.relation);++ordinal){
@@ -745,7 +762,8 @@ class GraphExecutor {
     }
 public:
     GraphExecutor(const DatasetView& data,const query::Plan& plan,Progress& progress,Work& work,std::pmr::memory_resource* memory,CandidateSink sink,FactsCache* shared_facts):data(data),plan(plan),progress(progress),work(work),memory(memory),result(memory),sink(sink),cache(shared_facts),cache_scope(shared_facts?shared_facts->admit_graph(plan):nullptr){if(cache&&!cache_scope&&!cache->method_provider())cache=nullptr;}
-    Result run(){
+    Result run(size_t parallel=1){
+        workers=parallel;
         progress.graph.emplace(memory);auto& graph=*progress.graph;graph.root_node=plan.relations[plan.relation_root].stable_id;graph.nodes.resize(plan.relations.size());
         if(plan.explicit_scope)validate_slots(plan.scope_slots);
         std::pmr::vector<uint8_t> selected_sources(data.sources.size(),0,memory);

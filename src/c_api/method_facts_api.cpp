@@ -36,7 +36,7 @@ struct dmg_method_facts_v1 {
 };
 namespace {
 struct FactsDelete {void operator()(dmg_method_facts_v1* p)const noexcept{if(p)destroy(p);}};
-bool deadline_reached(void* context)noexcept{return std::chrono::steady_clock::now()>=static_cast<const Control*>(context)->deadline;}
+bool deadline_reached(void* context)noexcept{return static_cast<const Control*>(context)->expired();}
 void copy_text(std::pmr::vector<uint16_t>& out,std::u16string_view input,const Control& control){
     out.reserve(input.size());for(size_t i=0;i<input.size();++i){if((i&1023)==0)control.check();out.push_back(static_cast<uint16_t>(input[i]));}
 }

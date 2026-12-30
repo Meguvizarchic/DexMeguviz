@@ -421,6 +421,57 @@ int main(int argc,char** argv){try{
    fused(rules,varied,{},0);
    for(auto& plan:varied_plans){const auto original=plan.max_work;for(uint64_t limit=1;limit<=120;++limit){plan.max_work=limit;fused(rules,varied,{},0,limit%8==0);}plan.max_work=original;}
   }
+  // Conditions on the name, kind and flags of a method are decided once per row for the
+  // rules that share them. Cover shared and different starts, nesting, prefixes, keyed and
+  // body conditions after them, and every budget boundary.
+  {
+   const std::string normal=R"({"kind":"normal"})";
+   const std::vector<std::string> start_groups[]={{
+    normal,R"({"kind":"constructor"})",R"({"kind":"clinit"})",R"({"flags_contains":8})",R"({"flags_exact":9})",R"({"flags_any":1280})",R"({"not":{"flags_contains":8}})",
+    R"({"name":{"op":"prefix","value":"us"}})",R"({"any":[{"name":"sink"},{"flags_contains":1024}]})",
+    "{\"all\":["+normal+R"(,{"flags_contains":8},{"return_type":"V"},{"param_count":0}]})","{\"all\":["+normal+R"(,{"flags_contains":8},{"return_type":"J"},{"param_count":0}]})",
+    "{\"all\":["+normal+R"(,{"flags_contains":8},{"return_type":"V"},{"param_count":{"min":2,"max":3}},{"parameter":{"index":0,"type":"I"}}]})",
+    "{\"all\":["+normal+R"(,{"not":{"flags_contains":8}},{"not":{"flags_contains":1024}},{"return_type":"V"}]})",
+    "{\"all\":["+normal+R"(,{"owner":{"op":"prefix","value":"Labsent/"}},{"return_type":"V"}]})",
+    R"({"all":[{"kind":"constructor"},{"prototype":"()V"}]})",R"({"all":[{"kind":"constructor"},{"param_count":{"min":1,"max":4}}]})",
+    "{\"all\":["+normal+R"(,{"name":"uses"},{"prototype":"()V"}]})","{\"all\":["+normal+R"(,{"name":"uses"},{"any":[{"prototype":"()V"},{"return_type":"J"}]}]})",
+    // Groups inside the outer one, before and after conditions of the same kind.
+    R"({"all":[{"flags_contains":8},{"all":[)"+normal+R"(,{"return_type":"V"},{"param_count":0}]},)"+body+"]}",
+    R"({"all":[{"flags_contains":8},{"all":[)"+normal+R"(,{"return_type":"J"},{"param_count":0}]},)"+body+"]}",
+    R"({"all":[{"all":[{"all":[)"+normal+R"(,{"return_type":"V"}]},{"owner":)"+home+R"(}]},{"param_count":0}]})",
+    R"({"all":[{"return_type":"V"},{"all":[{"param_count":0},{"flags_contains":8}]},{"name":"uses"}]})",
+    R"({"all":[{"all":[{"flags_contains":8},)"+body+R"(]},{"return_type":"V"}]})",
+    R"({"all":[{"flags_contains":8},{"all":[]},{"return_type":"J"}]})",
+    // A start that is not decided on the row itself.
+    R"({"all":[{"name":{"op":"contains","value":"use"}},{"return_type":"J"}]})",R"({"all":[{"flags_contains":8},{"name":{"op":"exact","value":"USES","ascii_case_insensitive":true}},{"return_type":"V"}]})",
+    "{\"all\":["+normal+R"(,{"flags_contains":8},)"+sink+"]}","{\"all\":["+normal+R"(,{"flags_contains":8},{"invokes":{"all":[{"name":"absent-name"}]}}]})",
+    "{\"all\":["+normal+","+body+R"(,{"flags_contains":8},{"param_count":0}]})",R"({"all":[{"flags_contains":8},{"superclass":"Labsent;"}]})"},{
+    // Starts that differ in one property only must not share their outcome.
+    R"({"flags_contains":8})",R"({"flags_contains":9})",R"({"flags_any":9})",R"({"flags_exact":9})",R"({"flags_contains":1})",R"({"flags_contains":1024})",
+    R"({"name":"us"})",R"({"name":{"op":"prefix","value":"us"}})",R"({"name":"uses"})",
+    R"({"not":{"all":[{"name":"uses"},{"flags_contains":8}]}})",R"({"not":{"any":[{"name":"uses"},{"flags_contains":8}]}})",
+    // A group that ends and one that starts with a condition on the same key.
+    R"({"all":[{"all":[{"name":{"op":"prefix","value":"u"}},{"param_count":0}]},{"all":[{"return_type":"V"},{"flags_contains":8}]}]})",
+    R"({"all":[{"all":[{"name":{"op":"prefix","value":"u"}},{"param_count":0}]},{"all":[{"return_type":"J"},{"flags_contains":8}]}]})",
+    R"({"all":[{"all":[{"name":{"op":"prefix","value":"u"}},{"param_count":9}]},{"all":[{"return_type":"V"},{"flags_contains":8}]}]})",
+    // One exact name inside a group.
+    R"({"all":[{"all":[{"name":"uses"},{"return_type":"V"}]},{"flags_contains":8}]})"}};
+   for(const auto& starts:start_groups){
+   std::vector<query::Plan> start_plans;for(const auto& where:starts)start_plans.push_back(compile(R"({"schema_version":1,"relation":"method_defs","where":)"+where+"}"));
+   std::vector<const query::Plan*> rules;for(auto& plan:start_plans)rules.push_back(&plan);
+   const std::vector<const query::Plan*> reversed(rules.rbegin(),rules.rend());
+   for(const char* name:{"extended/shared-items.dex","q09-stream/definitions.dex","minimal.dex"}){
+    const auto row_bytes=read(std::filesystem::path(argv[1])/"generated"/name);const auto row_metadata=read_metadata(row_bytes);
+    std::array<reference::SourceView,2> row_sources{{{0,0,&row_metadata,row_bytes},{1,1,&metadata,bytes}}};const reference::DatasetView row_data{row_sources,slots,true};
+    fused(rules,row_data,{},0);fused(reversed,row_data,cache_bytes,1000000);
+    const auto original=start_plans[0].max_work;
+    for(uint64_t limit=1;limit<=200;++limit){for(auto& plan:start_plans)plan.max_work=limit;fused(limit%2?rules:reversed,row_data,{},0,limit%16==0);}
+    for(auto& plan:start_plans)plan.max_work=original;
+    // One limited rule must not disturb the others that share its start.
+    for(size_t i=0;i<start_plans.size();++i){for(uint64_t limit=1+i%7;limit<=200;limit+=7){start_plans[i].max_work=limit;fused(rules,row_data,{},0,false);}start_plans[i].max_work=original;}
+   }
+   }
+  }
   // Rules whose first body condition fails are rejected together after one decode.
   // Cover each kind of call, bodyless methods, lengths that match or not, conditions
   // before and after the first one, and every budget boundary around them.

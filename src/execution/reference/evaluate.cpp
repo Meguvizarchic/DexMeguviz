@@ -163,17 +163,23 @@ struct InheritanceScope {
     }
 };
 char16_t fold(char16_t c)noexcept{return c>=u'A'&&c<=u'Z'?static_cast<char16_t>(c+32):c;}
-bool text_match(const query::TextMatcher& matcher,std::u16string_view value,Work& work){
+// charge is called once for every unit of work.
+template<class Charge>
+bool match_text(const query::TextMatcher& matcher,std::u16string_view value,const Charge& charge){
     auto unit=[&](char16_t c){return matcher.ascii_fold?fold(c):c;};
     if(matcher.op==query::TextOp::exact&&value.size()!=matcher.text.size())return false;
     if(matcher.op==query::TextOp::prefix&&value.size()<matcher.text.size())return false;
     if(matcher.op==query::TextOp::exact||matcher.op==query::TextOp::prefix){
-        for(size_t i=0;i<matcher.text.size();++i){work.charge();if(unit(value[i])!=matcher.text[i])return false;}return true;
+        for(size_t i=0;i<matcher.text.size();++i){charge();if(unit(value[i])!=matcher.text[i])return false;}return true;
     }
     if(matcher.text.empty())return true;
-    for(size_t i=0,j=0;i<value.size();++i){work.charge();while(j&&unit(value[i])!=matcher.text[j]){work.charge();j=matcher.prefix[j-1];}if(unit(value[i])==matcher.text[j])++j;if(j==matcher.text.size())return true;}return false;
+    for(size_t i=0,j=0;i<value.size();++i){charge();while(j&&unit(value[i])!=matcher.text[j]){charge();j=matcher.prefix[j-1];}if(unit(value[i])==matcher.text[j])++j;if(j==matcher.text.size())return true;}return false;
 }
+bool text_match(const query::TextMatcher& matcher,std::u16string_view value,Work& work){return match_text(matcher,value,[&]{work.charge();});}
 std::u16string_view type_name(const Facts& facts,uint32_t type){return facts.strings[facts.types[type]];}
+Truth flags_match(const query::Node& n,uint32_t value){
+    return n.kind==Kind::flags_exact?truth(value==n.minimum):n.kind==Kind::flags_any?truth((value&n.minimum)!=0):truth((value&n.minimum)==n.minimum);
+}
 // One checked decode of the current method shared by fused rules. A failed or
 // over-budget attempt yields nothing, so each rule reruns its own decode and
 // keeps its scalar error, offset and work accounting. Decoder storage is reused
@@ -518,7 +524,7 @@ private:
                 if(!normalized)return Truth::unknown;
                 value=*normalized;
             }
-            const auto matched=n.kind==Kind::flags_exact?truth(value==n.minimum):n.kind==Kind::flags_any?truth((value&n.minimum)!=0):truth((value&n.minimum)==n.minimum);
+            const auto matched=flags_match(n,value);
             if(annotation){
                 if(row.owner_type>=facts.class_definition_by_type.size())throw query::Error(query::ErrorCode::invalid,"class annotation owner type outside table");
                 const auto class_ordinal=facts.class_definition_by_type[row.owner_type];
@@ -617,6 +623,7 @@ private:
 // rejection carries the exact logical work of the ordinary evaluator.
 // Anything not rejected here takes the ordinary path from the beginning.
 class MetadataScreen {
+    friend class RowScreen;
 public:
     static constexpr size_t max_lanes=32,max_table_bytes=size_t{4}<<20;
     MetadataScreen(const SourceView& source,size_t lanes,std::pmr::memory_resource* memory,bool deferred):
@@ -640,7 +647,7 @@ public:
             if(!run&&kind==owner_key)owner_first|=bit;
         }
         while(at<items.size()&&plan.nodes[items[at]].demand_mask)++at;
-        if(at==items.size())add_lead(lane,plan);
+        if(at==items.size())add_lead(lane,plan);else partial|=bit;
         evaluators[lane]=&evaluator;
     }
     // The tables are optional: without memory for them only names reject methods.
@@ -656,6 +663,8 @@ public:
         try{for(size_t kind=0;kind<2;++kind)if(used[kind])tables[kind].resize(keys[kind]*stride);}
         catch(const std::bad_alloc&){disable();for(auto& table:tables){table.clear();table.shrink_to_fit();}}
     }
+    // Whether all metadata conditions of this rule are decided here.
+    bool covers(size_t lane)const noexcept{return (((screened&~partial)>>lane)&1u)!=0;}
     void disable()noexcept{screened=named;leading&=~(used[0]|used[1]);}
     // room holds each rule's remaining work; a rule without enough of it is not
     // rejected here and fails at its ordinary position.
@@ -848,16 +857,165 @@ private:
     std::array<Lead,max_lanes> leads{};uint32_t leading=0,calling=0,name_passed=0;
     std::array<std::array<std::span<const uint32_t>,max_lanes>,2> conditions{};
     std::array<Evaluator*,max_lanes> evaluators{};std::array<uint32_t,max_lanes> base{};std::array<uint32_t,2> used{};
-    uint32_t screened=0,owner_first=0,named=0;
+    uint32_t screened=0,owner_first=0,named=0,partial=0;
     std::array<std::u16string_view,max_lanes> names;std::array<uint32_t,max_lanes> name_work{};
     std::array<std::array<Range,max_lanes>,2> flattened{};std::array<Step,96> steps{};size_t step_count=0;
+};
+// Rejects methods or fields that plainly fail the metadata conditions of one rule, without
+// building an entity view. A rejection carries the exact logical work of the ordinary
+// evaluator, the row itself included; anything else takes the ordinary path from the beginning.
+class RowScreen {
+public:
+    // Tables take at most room bytes, which is reduced by what they use; without room nothing
+    // is allocated and every condition is decided per row.
+    RowScreen(const SourceView& source,query::Relation relation,const query::Plan& plan,uint32_t predicate,std::pmr::memory_resource* memory,size_t& room):
+        facts(*source.facts),plan(plan),fields(relation==query::Relation::field_defs),tables{Table(memory),Table(memory)}{
+        if((!fields&&relation!=query::Relation::method_defs)||facts.dex_version==41)return;
+        uint32_t before=1;add(predicate,before);
+        // The tables are optional: running out of memory for them changes nothing but speed.
+        try{
+            for(size_t i=0;i<run_count;++i){auto& run=runs[i];if(run.key==MetadataScreen::no_key||!tables[run.key].empty())continue;
+                const auto count=run.key==MetadataScreen::owner_key?facts.types.size():facts.prototypes.size();if(count>room/sizeof(uint32_t))continue;
+                tables[run.key].resize(count);run.stored=true;room-=count*sizeof(uint32_t);}
+        }catch(const std::bad_alloc&){}
+    }
+    bool empty()const noexcept{return !run_count;}
+    // room is the remaining work of the rule. Without enough of it the row is left to the
+    // ordinary path, which fails at its exact position.
+    bool reject(uint32_t ordinal,uint64_t& room){
+        const auto row=subject(ordinal);uint64_t cost=0;
+        for(size_t i=0;i<run_count;++i){
+            const auto& run=runs[i];uint32_t* stored=run.stored?&tables[run.key][run.key==MetadataScreen::owner_key?row.owner:row.type]:nullptr;
+            bool rejected=false;
+            if(stored&&*stored){cost+=*stored>>1;rejected=(*stored&1u)!=0;}
+            else{
+                uint64_t spent=0;
+                for(size_t k=run.first;k<run.first+run.count&&!rejected;++k){spent+=items[k].before;rejected=decide(items[k].node,row,spent)==Truth::no;}
+                if(stored&&spent<=INT32_MAX)*stored=static_cast<uint32_t>(spent<<1)|(rejected?1u:0u);
+                cost+=spent;
+            }
+            if(rejected){if(cost>room)return false;room-=cost;return true;}
+        }
+        return false;
+    }
+private:
+    using Table=std::pmr::vector<uint32_t>;
+    // before is the work charged since the previous condition: the row and the groups entered.
+    struct Item {uint32_t node=0,before=0;};
+    // Consecutive conditions on one prototype or owner type. When stored, their outcome is kept
+    // per key as the work and a rejected bit; the work is never 0, so 0 means not decided yet.
+    struct Run {size_t first=0,count=0,key=MetadataScreen::no_key;bool stored=false;};
+    // type is the prototype of a method or the type of a field.
+    struct Subject {uint32_t name,type,owner,flags;};
+    Subject subject(uint32_t ordinal)const{
+        if(fields){const auto& definition=facts.field_definitions[ordinal];const auto& ref=facts.field_refs[definition.field_ref_index];return {ref.name,ref.type,ref.owner,definition.access_flags};}
+        const auto& definition=facts.methods[ordinal];const auto& ref=facts.method_refs[definition.method_index];return {ref.name,ref.type,ref.owner,definition.access_flags};
+    }
+    // Collects what every match must meet, in evaluation order, up to the first condition not
+    // decided here. Body conditions come after all metadata conditions of their group.
+    bool add(uint32_t index,uint32_t& before){
+        const auto& n=plan.nodes[index];
+        if(n.kind==Kind::all){++before;for(auto child:n.children)if(!plan.nodes[child].demand_mask&&!add(child,before))return false;return true;}
+        if(item_count==items.size()||!supported(index))return false;
+        const auto key=MetadataScreen::key(plan,index);
+        if(!run_count||key==MetadataScreen::no_key||runs[run_count-1].key!=key)runs[run_count++]={item_count,0,key,false};
+        ++runs[run_count-1].count;items[item_count++]={index,before};before=0;return true;
+    }
+    bool supported(uint32_t index)const{
+        const auto& n=plan.nodes[index];if(n.demand_mask)return false;
+        switch(n.kind){
+        case Kind::name:case Kind::owner:case Kind::superclass:case Kind::interface_type:return true;
+        case Kind::prototype:case Kind::return_type:case Kind::parameter_count:case Kind::parameter_type:return !fields;
+        case Kind::descriptor:return fields;
+        case Kind::flags_contains:case Kind::flags_exact:case Kind::flags_any:return n.argument<=2;
+        case Kind::all:case Kind::any:case Kind::negate:return std::all_of(n.children.begin(),n.children.end(),[&](auto child){return supported(child);});
+        default:return false;
+        }
+    }
+    // The outcome and work of Evaluator::evaluate for a supported condition.
+    Truth decide(uint32_t index,const Subject& row,uint64_t& spent)const{
+        const auto& n=plan.nodes[index];++spent;
+        const auto matches=[&](std::u16string_view value){return n.text==query::none||match_text(plan.texts[n.text],value,[&]{++spent;});};
+        switch(n.kind){
+        case Kind::all:case Kind::any:{
+            bool unknown=false;
+            for(auto child:n.children){const auto value=decide(child,row,spent);unknown|=value==Truth::unknown;if(value==(n.kind==Kind::all?Truth::no:Truth::yes))return value;}
+            return unknown?Truth::unknown:truth(n.kind==Kind::all);
+        }
+        case Kind::negate:{const auto value=decide(n.children[0],row,spent);return value==Truth::unknown?value:truth(value==Truth::no);}
+        case Kind::name:return truth(matches(facts.strings[row.name]));
+        case Kind::owner:return truth(matches(type_name(facts,row.owner)));
+        case Kind::descriptor:return truth(matches(type_name(facts,row.type)));
+        case Kind::prototype:return truth(matches(facts.prototypes[row.type].descriptor));
+        case Kind::return_type:return truth(matches(type_name(facts,facts.prototypes[row.type].return_type)));
+        case Kind::parameter_count:{const auto count=facts.prototypes[row.type].parameters.size();return truth(count>=n.minimum&&count<=n.maximum);}
+        case Kind::parameter_type:{const auto& parameters=facts.prototypes[row.type].parameters;return truth(n.argument<parameters.size()&&matches(type_name(facts,parameters[n.argument])));}
+        default:break;
+        }
+        if(n.argument==2){
+            using Target=query::reflection_flags::Target;
+            const auto projected=query::reflection_flags::project(row.flags,fields?Target::field:Target::method,false);
+            return projected?flags_match(n,*projected):Truth::unknown;
+        }
+        if(!n.argument&&n.kind!=Kind::superclass&&n.kind!=Kind::interface_type)return flags_match(n,row.flags);
+        const auto definition=row.owner<facts.class_definition_by_type.size()?facts.class_definition_by_type[row.owner]:UINT32_MAX;
+        if(definition==UINT32_MAX)return Truth::unknown;
+        const auto& owner=facts.class_definitions[definition];
+        if(n.kind==Kind::superclass)return truth(owner.superclass_type!=UINT32_MAX&&matches(type_name(facts,owner.superclass_type)));
+        if(n.kind==Kind::interface_type)return truth(std::any_of(owner.interfaces.begin(),owner.interfaces.end(),[&](auto type){return matches(type_name(facts,type));}));
+        return flags_match(n,owner.access_flags);
+    }
+    const Facts& facts;const query::Plan& plan;bool fields;std::array<Table,2> tables;
+    std::array<Item,32> items{};std::array<Run,32> runs{};size_t item_count=0,run_count=0;
 };
 int compare_text(std::u16string_view a,std::u16string_view b,Work& work){
     const auto length=std::min(a.size(),b.size());for(size_t i=0;i<length;++i){work.charge();if(a[i]!=b[i])return a[i]<b[i]?-1:1;}return a.size()==b.size()?0:a.size()<b.size()?-1:1;
 }
+void add(Profile& sum,const Profile& p){
+    sum.work_units+=p.work_units;sum.fact_requests+=p.fact_requests;sum.methods_decoded+=p.methods_decoded;sum.code_units+=p.code_units;
+    sum.string_pool_lookups+=p.string_pool_lookups;sum.invoke_sites+=p.invoke_sites;sum.field_uses+=p.field_uses;sum.declared_fields+=p.declared_fields;
+    sum.matches_seen+=p.matches_seen;sum.sort_comparisons+=p.sort_comparisons;sum.unknown_rows+=p.unknown_rows;
+}
+// Scans every source with the plan's full limits and joins the rows in source order.
+// Returns false with nothing changed when a source failed or the sums pass a limit; the
+// serial scan then decides the outcome.
+template<class Scan>
+bool scan_sources(std::span<const uint32_t> sources,const query::Plan& plan,Work& work,size_t row_limit,std::pmr::vector<Candidate>& rows,std::pmr::memory_resource* memory,size_t workers,const Scan& scan){
+    struct Part {std::pmr::vector<Candidate> rows;Progress progress;explicit Part(std::pmr::memory_resource* r):rows(r){}};
+    const auto count=sources.size();if(count<2||workers<2)return false;
+    std::pmr::vector<Part> parts(memory);
+    try{parts.reserve(count);for(size_t i=0;i<count;++i)parts.emplace_back(memory);}catch(...){return false;}
+    std::atomic<uint64_t> spent{work.progress.profile.work_units};std::atomic<size_t> found{rows.size()};
+    const auto within=[&]{return spent.load()<=plan.max_work&&found.load()<=row_limit;};
+    const auto outcome=run_ordered(count,workers,[&](size_t i){
+        if(!within())throw query::Error(query::ErrorCode::budget,"left to the serial scan");
+        auto& part=parts[i];Work own{plan,part.progress,work.cancel};scan(sources[i],own,part.rows);
+        spent+=part.progress.profile.work_units;found+=part.rows.size();
+    });
+    if(outcome.index!=count||!within())return false;
+    try{rows.reserve(found.load());}catch(...){return false;}
+    for(auto& part:parts){
+        for(auto& row:part.rows)rows.push_back(std::move(row));
+        add(work.progress.profile,part.progress.profile);work.progress.visited+=part.progress.visited;
+        work.progress.scope_derived_unknown|=part.progress.scope_derived_unknown;
+    }
+    return true;
+}
+// Visits the rows of one source that are not plainly rejected. The counters end as if every
+// row had been evaluated.
+template<class Visit>
+void scan_rows(const SourceView& source,query::Relation relation,uint32_t predicate,Work& own,std::pmr::memory_resource* memory,const Visit& visit){
+    auto& units=own.progress.profile.work_units;const auto limit=own.plan.max_work;const auto count=relation_size(*source.facts,relation);
+    size_t table_room=MetadataScreen::max_table_bytes;RowScreen screen(source,relation,own.plan,predicate,memory,table_room);const bool screened=!screen.empty();
+    for(uint32_t ordinal=0;ordinal<count;++ordinal){
+        if(!(ordinal&1023u))own.check();
+        if(screened){auto room=limit-units;if(screen.reject(ordinal,room)){const auto before=units;units=limit-room;++own.progress.visited;if((before>>10)!=(units>>10))own.check();continue;}}
+        own.charge();++own.progress.visited;visit(ordinal);
+    }
+}
 #include "relational.inc"
 }
-Result execute(const DatasetView& dataset,const query::Plan& plan,Progress& progress,std::pmr::memory_resource* memory,Cancel cancel,CandidateSink sink,FactsCache* shared_facts){
+Result execute(const DatasetView& dataset,const query::Plan& plan,Progress& progress,std::pmr::memory_resource* memory,Cancel cancel,CandidateSink sink,FactsCache* shared_facts,size_t workers){
     // Experimental container admission is centralized across sync, Job and multi execution.
     for(const auto& source:dataset.sources)if(source.facts&&source.facts->dex_version==41){
         constexpr uint32_t admitted=16383u|1073741824u;
@@ -895,7 +1053,7 @@ Result execute(const DatasetView& dataset,const query::Plan& plan,Progress& prog
         throw query::Error(query::ErrorCode::unsupported,"invalid unique_one_stream shape");
     if(sink.accept&&!can_stream(plan))
         throw query::Error(query::ErrorCode::invalid,"candidate sink requires a streamable unordered Exists/Unique plan");
-    if(plan.relation_root!=query::none)return GraphExecutor(dataset,plan,progress,work,memory,sink,cancel.requested?nullptr:shared_facts).run();
+    if(plan.relation_root!=query::none)return GraphExecutor(dataset,plan,progress,work,memory,sink,cancel.requested?nullptr:shared_facts).run(shared_facts?1:workers);
     if(query::is_use_relation(plan.relation))throw query::Error(query::ErrorCode::unsupported,"use scans require a relation expression");
     auto same_slot=[&](std::string_view a,std::string_view b){work.charge();if(a.size()!=b.size())return false;for(size_t i=0;i<a.size();++i){work.charge();if(a[i]!=b[i])return false;}return true;};
     if(plan.explicit_scope)for(const auto& slot:plan.scope_slots)if(std::none_of(dataset.input_slots.begin(),dataset.input_slots.end(),[&](auto candidate){return same_slot(candidate,slot);}))throw query::Error(query::ErrorCode::source_mismatch,"requested source slot is absent");
@@ -930,7 +1088,16 @@ Result execute(const DatasetView& dataset,const query::Plan& plan,Progress& prog
     };
     InheritanceScope inheritance(dataset,result.scope_sources,work,memory);
     bool stop=false;
-    for(auto index:result.scope_sources){
+    const bool joined=plan.intent==query::Intent::enumerate&&!plan.has_inherited_predicate&&!sink.accept&&!shared_facts&&
+        scan_sources(result.scope_sources,plan,work,plan.max_results,result.rows,memory,workers,[&](uint32_t index,Work& own,std::pmr::vector<Candidate>& rows){
+            const auto& source=dataset.sources[index];Evaluator evaluator(source,plan,own,memory,nullptr,progress.scope_complete);
+            scan_rows(source,plan.relation,plan.root,own,memory,[&](uint32_t ordinal){
+                const auto match=evaluator.run(ordinal);if(match==Truth::unknown)++own.progress.profile.unknown_rows;if(match!=Truth::yes)return;++own.progress.profile.matches_seen;
+                if(rows.size()==plan.max_results)throw query::Error(query::ErrorCode::budget,"left to the serial scan");
+                Candidate candidate(index,ordinal,memory,plan.relation);candidate.witnesses=std::move(evaluator.proof);rows.push_back(std::move(candidate));
+            });
+        });
+    if(!joined)for(auto index:result.scope_sources){
         Evaluator evaluator(dataset.sources[index],plan,work,memory,plan.has_inherited_predicate?&inheritance:nullptr,progress.scope_complete,cancel.requested?nullptr:shared_facts);
         for(uint32_t ordinal=0;ordinal<relation_size(*dataset.sources[index].facts,plan.relation);++ordinal){
             work.charge();++progress.visited;const auto match=evaluator.run(ordinal);if(match==Truth::unknown)++progress.profile.unknown_rows;if(match!=Truth::yes)continue;++progress.profile.matches_seen;
@@ -996,13 +1163,24 @@ void scan_fused_sources(std::span<const SourceView> sources,uint64_t total,bool 
             live|=uint32_t{1}<<i;room[i]=lanes[i].plan->max_work-lanes[i].progress->profile.work_units;screen.add(i,*lanes[i].plan,*states[i].evaluator);
         }
         screen.prepare();
+        // Rules with other conditions, mostly flags, are rejected one by one. Their
+        // tables could use up memory the scan itself needs later, so only the parallel scan has
+        // them: the serial scan decides again whatever fails there.
+        size_t table_room=deferred?MetadataScreen::max_table_bytes:0;
+        std::array<std::optional<RowScreen>,MetadataScreen::max_lanes> rows;uint32_t single=0;
+        for(auto left=live;left;left&=left-1){
+            const auto i=static_cast<size_t>(std::countr_zero(left));if(screen.covers(i))continue;
+            if(!rows[i].emplace(source,query::Relation::method_defs,*lanes[i].plan,lanes[i].plan->root,lanes[0].memory,table_room).empty())single|=uint32_t{1}<<i;
+        }
         const auto count=relation_size(*source.facts,query::Relation::method_defs);
         // Rejected rules only spend room; their public counters are settled before
         // the next ordinary evaluation and at the end of the source.
         auto settle=[&](size_t i,uint32_t done){lanes[i].progress->profile.work_units=lanes[i].plan->max_work-room[i];lanes[i].progress->visited=visited+done;};
         for(uint32_t ordinal=0;live&&ordinal<count;++ordinal){
             shared_body.reset();std::optional<EntityView> view;
-            auto left=live&~screen.reject(ordinal,live,room);if(left)left&=~screen.reject_bodies(ordinal,left,room,lanes,shared_body);
+            auto left=live&~screen.reject(ordinal,live,room);
+            for(auto rest=left&single;rest;rest&=rest-1){const auto i=static_cast<size_t>(std::countr_zero(rest));if(rows[i]->reject(ordinal,room[i]))left&=~(uint32_t{1}<<i);}
+            if(left)left&=~screen.reject_bodies(ordinal,left,room,lanes,shared_body);
             for(;left;left&=left-1){
                 const auto i=static_cast<size_t>(std::countr_zero(left));auto& lane=lanes[i];auto& state=states[i];
                 struct Update {uint64_t& room;const FusedMethodLane& lane;~Update(){room=lane.plan->max_work-lane.progress->profile.work_units;}} update{room[i],lane};
@@ -1069,9 +1247,7 @@ uint32_t scan_fused_parallel(const DatasetView& dataset,uint64_t total,std::span
         for(size_t s=0;s<count;++s){
             auto& part=parts[s*width+i];const auto& p=part.profile;lane.result->scope_sources.push_back(dataset.sources[s].source_index);
             for(auto& row:part.rows)lane.result->rows.push_back(std::move(row));
-            sum.work_units+=p.work_units;sum.fact_requests+=p.fact_requests;sum.methods_decoded+=p.methods_decoded;sum.code_units+=p.code_units;
-            sum.string_pool_lookups+=p.string_pool_lookups;sum.invoke_sites+=p.invoke_sites;sum.field_uses+=p.field_uses;sum.declared_fields+=p.declared_fields;
-            sum.matches_seen+=p.matches_seen;sum.sort_comparisons+=p.sort_comparisons;sum.unknown_rows+=p.unknown_rows;
+            add(sum,p);
         }
         lane.progress->visited=lane.progress->total=static_cast<uint32_t>(total);lane.progress->scope_source_count=static_cast<uint32_t>(count);
         lane.progress->scope_complete=dataset.scope_complete;lane.progress->order_verified=dataset.scope_complete&&!sum.unknown_rows;

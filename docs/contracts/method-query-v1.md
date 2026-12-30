@@ -62,6 +62,8 @@ Invoke目标支持owner/name/prototype/return_type/param_count/parameters，sign
 
 max_results是1..100000的结果额度。Enumerate/Unique因额度停止返回BudgetExceeded/Partial，不把LIMIT1当唯一证明。TopN把该值解释为N。max_work默认100000000，涵盖定义/谓词、文本、排序及已完成decoder验证工作；失败时profile计数是已记录工作，不伪称失败路径的每个机器指令成本。
 
+快照含多个DEX时，同步执行（`dmg_query_execute`、`dmg_query_methods`）最多用4个线程（含调用线程，且不超过硬件线程数与`dmg_engine_set_max_threads_v1`设定的上限）分别扫描各DEX，再按来源顺序合并；函数返回前所有线程均已结束。适用于intent为enumerate且不含继承条件的直接查询，以及关系查询中不含继承条件的实体Scan；use Scan、Job、持久缓存与反向索引入口仍为单线程。普通方法枚举（与批量融合的条件相同）按一条规则的融合批次执行。任一DEX出错、触及额度，或各DEX的work、行数合计超限时，丢弃并行结果并按来源顺序重新执行，状态、错误与计数以重新执行为准。因此并行不改变候选、见证、逻辑计数、额度位置和报错，但会提高临时内存峰值；并行阶段遇到的预算不足或分配失败，若重新执行时不再出现，则不会报告。
+
 projection选择owner/name/prototype文本；identity和最小evidence始终保留。未投影文本不物化，C getter长度为0且projection_mask明确标记；JSON省略字段，不伪造空名称。
 
 ## 规范化、证据与生命周期

@@ -213,9 +213,11 @@ inline std::atomic<void(*)(uint32_t)> test_expand_commit_hook{nullptr};
 struct Control {
     const std::atomic<bool>* cancelled=nullptr;
     std::chrono::steady_clock::time_point deadline=std::chrono::steady_clock::time_point::max();
+    // Checked for every scanned row, so the clock is read only when a deadline was set.
+    bool expired()const noexcept{return deadline!=std::chrono::steady_clock::time_point::max()&&std::chrono::steady_clock::now()>=deadline;}
     void check()const{
         if(cancelled&&cancelled->load(std::memory_order_acquire))throw Stop{DMG_CANCELLED};
-        if(std::chrono::steady_clock::now()>=deadline)throw Stop{DMG_DEADLINE_EXCEEDED};
+        if(expired())throw Stop{DMG_DEADLINE_EXCEEDED};
     }
 };
 inline std::span<const reference::Witness> row_evidence(const query::Plan& plan,const reference::Candidate& row)noexcept{
@@ -403,7 +405,7 @@ std::shared_ptr<EngineState> make_engine(const dmg_engine_options* options=nullp
 void admit(const std::shared_ptr<EngineState>& engine);
 void fill_query_info(const QueryState& query,dmg_query_info* out)noexcept;
 void fill_query_profile(const reference::Progress& progress,uint32_t scope_sources,dmg_query_profile* out)noexcept;
-reference::Result evaluate_query(const Dataset& dataset,const QueryState& query,reference::Progress& progress,const Control& control,std::pmr::memory_resource* memory,reference::CandidateSink sink={},reference::ReverseTargetJoin* reverse_join=nullptr);
+reference::Result evaluate_query(const Dataset& dataset,const QueryState& query,reference::Progress& progress,const Control& control,std::pmr::memory_resource* memory,reference::CandidateSink sink={},reference::ReverseTargetJoin* reverse_join=nullptr,size_t workers=1);
 dmg_status execute_query(dmg_snapshot* snapshot,const std::shared_ptr<const QueryState>& query,dmg_result** out,dmg_error* error);
 }
 
