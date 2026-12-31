@@ -55,7 +55,7 @@
 
 内部 `query` 在 prepare 前安装保守 authorizer，仅允许 SELECT、READ、RECURSIVE 及函数 count/sum/like/zeroblob，拒绝其他函数（包括 sqlite_log）、PRAGMA、ATTACH/DETACH、事务与写操作；只接受单个只读语句及零或一个文本参数，限定 SQL 长度、行数、逻辑结果字节数和列数；仅返回 NULL、整数和文本，其他结果类型明确拒绝。输出先暂存，step 和 finalize 都成功后才替换调用者输出；这是局部实现，尚未证明完整严格提交协议。绑定前拒绝超过逻辑字节上限的文本参数，并在查询期间限制 SQLite 单个字符串/BLOB/行长度；查询设置每约100条虚拟机指令回调一次的进度预算，允许指定数量的完整进度区间，第 N+1 次回调中断且不提交暂存结果。回调频率为 SQLite 的近似值，并不限定所有 prepare/step 内部开销、总内存或墙钟时间；查询结束恢复连接原限额并移除回调。该桌面草稿将 SQLite 编译为 `SQLITE_TEMP_STORE=3`，使临时表和索引驻留内存；这不是进程内存上限，也不保证所有 SQLite 文件类别都不会产生。本候选以单独翻译单元把固定 SQLite amalgamation 的上游 API 编译为内部链接，仅由适配器所需的私有包装调用；编译期检查列举的已知宏：拒绝覆盖 `SQLITE_API`/`SQLITE_PRIVATE`、额外初始化钩子、自定义头文件、测试钩子以及 `SQLITE_OS_OTHER`、`SQLITE_OS_KV`、`SQLITE_OMIT_WSD`，并要求既定线程、临时存储及自动初始化选项；这不代表检查了未来或未列举的所有 SQLite 编译配置。该编译/链接模型下，连接不会使用同进程另一 SQLite 实例的 auto-extension、默认 VFS 或日志配置，也不会重置或修改宿主实例的注册表。同进程两实例的定向对照和 Windows MSVC 对象符号检查覆盖这一模型；这不是进程沙箱，不防任意原生代码篡改，也不证明其他平台或外部替换链接配置。SQLite 内存及会话容器未纳入 Engine 总账本，逻辑字节上限不是 RSS 上限。Engine 停机/取消、并发和关闭竞态、系统 OOM、spool 与分页均未完成；不得用于生产或对外发布。
 
-测试以固定原创 DEX 的人工模型建立同版本普通 SQLite 表，比较保留顺序或多重集的查询；这是有限样本，不构成 S01–S11 全部通过或设备运行证明。 迭代79补充空 IN、固定 JOIN 可用性、外连接、NULL 排序、文本 LIKE/ESCAPE 与 collation、复合身份及投影读取的有限对照；按需 xColumn 不等于 colUsed 下推，详细范围见 [逐项审计](../evidence/iteration79/audit.md)。
+测试以固定原创 DEX 的人工模型建立同版本普通 SQLite 表，比较保留顺序或多重集的查询；这是有限样本，不构成 S01–S11 全部通过或设备运行证明。 迭代79补充空 IN、固定 JOIN 可用性、外连接、NULL 排序、文本 LIKE/ESCAPE 与 collation、复合身份及投影读取的有限对照；这些样本只覆盖按需 xColumn 读取，未证明 colUsed 下推。逐项审计原始记录未随公开源码分发。
 
 ## 输入、来源 occurrence 与快照目录（迭代 34 候选）
 

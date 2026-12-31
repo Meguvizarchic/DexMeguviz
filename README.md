@@ -50,9 +50,8 @@ cmake --build build-local --config Release --target dexmeguviz
 - **特殊规则单独成批**：带排序、注解、显式范围等条件的规则会让整批失去融合；1.2.3 的 `planBatches` 和 `ParallelDexQuery` 会自动把它们分开。
 - **在前台的非主线程运行，并按 APK 身份缓存业务结果**：后台进程可能只能使用部分核心。
 
-## 文档与接入工具
+## 文档与接入指南
 
-- [AI 接入与迁移技能](.agents/skills/dexmeguviz/SKILL.md)：包含工程盘点、模块选型、Java/Kotlin/C ABI 迁移示例及排障指引
 - [源码接入指南](docs/getting-started.md) · [支持矩阵](docs/support-matrix.md) · [Android 构建切片](bindings/android/README.md)
 - [来源符号与文本](docs/contracts/source-symbol-text-v1.md) · [成员引用](docs/contracts/source-member-ref-v1.md)
 - [方法事实](docs/contracts/jni-method-facts-v1.md) · [参数](docs/contracts/jni-method-parameters-v1.md) · [注解](docs/contracts/jni-annotations-v1.md)

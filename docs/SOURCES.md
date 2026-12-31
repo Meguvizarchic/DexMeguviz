@@ -1,19 +1,9 @@
 # DexMeguviz 工程资料索引
 
-本索引以 2026-10-26 审阅的固定源码和官方文档为依据。实际实现先核实当前checkout差异；固定commit用于复查，不是“最新版本”承诺。研究报告中的性能区间是待验证目标。公开资料未包含DexSQL核心源码，不能据接口类型名猜测其内部实现。
+本索引列出技术设计所参考的公开源码与官方文档。固定提交用于复查历史接口行为，当前版本应以实际构建输入为准。公开接口不足以推断未公开的内部实现。
 
 | ID | 资料 | 用途与边界 |
 | --- | --- | --- |
-| B1 | [BIL 查询接口与枚举](https://github.com/jichuo1/Bilibili_Innocent_Lab/blob/984b96dff1c09f355449d973a10be46b68fa27a2/Bilibili_Innocent_Lab/app/src/main/java/com/Bilibili_Innocent_Lab/xposedmodule/hook/adapter/dex/DexAssistEngine.kt) | 33规则、输出形态与session；执行前复核当前commit |
-| B2 | [BIL DexKit 实现](https://github.com/jichuo1/Bilibili_Innocent_Lab/blob/984b96dff1c09f355449d973a10be46b68fa27a2/Bilibili_Innocent_Lab/app/src/main/java/com/Bilibili_Innocent_Lab/xposedmodule/hook/adapter/dex/DexKitAssistEngine.kt) | 旧DSL、批次、关系与结果转换 |
-| B3 | [BIL VersionAdapter](https://github.com/jichuo1/Bilibili_Innocent_Lab/blob/984b96dff1c09f355449d973a10be46b68fa27a2/Bilibili_Innocent_Lab/app/src/main/java/com/Bilibili_Innocent_Lab/xposedmodule/hook/VersionAdapter.kt) | 业务计划、缓存、重试与绑定 |
-| B4 | [BIL 尝试保护](https://github.com/jichuo1/Bilibili_Innocent_Lab/blob/984b96dff1c09f355449d973a10be46b68fa27a2/Bilibili_Innocent_Lab/app/src/main/java/com/Bilibili_Innocent_Lab/xposedmodule/hook/adapter/dex/DexAssistAttemptGuard.kt) | admission与恢复入口，迁移仍需完整状态测试 |
-| B5 | [BIL Gradle 构建](https://github.com/jichuo1/Bilibili_Innocent_Lab/blob/984b96dff1c09f355449d973a10be46b68fa27a2/Bilibili_Innocent_Lab/app/build.gradle.kts) | 工具链pin、ABI、c++_static、测试入口 |
-| B6 | [BIL 原生构建](https://github.com/jichuo1/Bilibili_Innocent_Lab/blob/984b96dff1c09f355449d973a10be46b68fa27a2/Bilibili_Innocent_Lab/app/src/main/cpp/CMakeLists.txt) | 当前C++17与既有依赖 |
-| B7 | [BIL Semantics 验真](https://github.com/jichuo1/Bilibili_Innocent_Lab/blob/984b96dff1c09f355449d973a10be46b68fa27a2/Bilibili_Innocent_Lab/app/src/main/java/com/Bilibili_Innocent_Lab/xposedmodule/hook/hostui/chrome/HostComposeSemanticsAccess.kt) | canonical key与已有静态读取/展示调用 |
-| B8 | [BIL Speed 验真](https://github.com/jichuo1/Bilibili_Innocent_Lab/blob/984b96dff1c09f355449d973a10be46b68fa27a2/Bilibili_Innocent_Lab/app/src/main/java/com/Bilibili_Innocent_Lab/xposedmodule/hook/adapter/PlayerSpeedLocator.kt) | 构造样本和字段验证 |
-| B9 | [BIL 历史宿主矩阵](https://github.com/jichuo1/Bilibili_Innocent_Lab/blob/984b96dff1c09f355449d973a10be46b68fa27a2/docs/host-9.16.0-adaptation.md) | 历史记录不是本轮真实APK测量 |
-| B10 | [BIL 宿主设备 runner](https://github.com/jichuo1/Bilibili_Innocent_Lab/blob/984b96dff1c09f355449d973a10be46b68fa27a2/Bilibili_Innocent_Lab/app/src/androidTest/java/com/Bilibili_Innocent_Lab/xposedmodule/hook/HostApkCompatibilityInstrumentedTest.kt) | 参数/skip/运行范围，需扩展A/B/C与split |
 | D1 | [DexKit MethodMatcher](https://github.com/LuckyPray/DexKit/blob/c9cd12a14b75409bebd2f73e4dfc5ff575df3eb8/dexkit/src/main/java/org/luckypray/dexkit/query/matchers/MethodMatcher.kt) | modifiers默认Contains，反射flags与accessFlags域 |
 | D2 | [DexKit native matcher](https://github.com/LuckyPray/DexKit/blob/c9cd12a14b75409bebd2f73e4dfc5ff575df3eb8/Core/dexkit/dex_item_matcher.cpp) | 多个matcher的覆盖与匹配语义 |
 | D3 | [DexKit 能力需求分析](https://github.com/LuckyPray/DexKit/blob/c9cd12a14b75409bebd2f73e4dfc5ff575df3eb8/Core/dexkit/analyze.cpp) | 正反向关系需求；不可假定每条query重建 |
@@ -44,5 +34,4 @@
 | P1 | [第一轮研究报告](https://chatgpt.com/space/page_2cec8d63ec24819197dd57f6ddb916df) | BIL耦合审计；私人页面可读性不作为实现前置 |
 | P2 | [第二轮研究报告](https://chatgpt.com/space/page_ef6385219ca0819190c4d429133b5ef8) | 可复用架构、DexSQL和AOSP深化；早期暂名已统一为DexMeguviz |
 
-若引用源码片段，保留对应许可证、版权与修改说明。文件格式规范、受控验证器和微基准不能自动证明所有Android设备或宿主版本均兼容。BIL运行时verifier清单和具体规则来源另见工程计划附录A。
-
+若引用源码片段，保留对应许可证、版权与修改说明。文件格式规范、受控验证器和微基准不能自动证明所有 Android 设备或宿主版本均兼容。

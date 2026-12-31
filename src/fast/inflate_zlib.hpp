@@ -25,7 +25,7 @@
 //     the comparison in benchmarks/fast/zlib_inflate_bench.cpp stays fair);
 //   * the ZIP entry CRC-32 is verified with zlib's crc32() after inflating,
 //     which is the same IEEE polynomial miniz checks.
-// This is not an APK signature, loader, or DEX verifier; see AGENTS.md.
+// This checks ZIP entry integrity only. It does not verify APK signatures, class loading, or DEX validity.
 
 #include <cstddef>
 #include <cstdint>
