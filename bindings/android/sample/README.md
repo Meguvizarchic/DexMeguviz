@@ -1,6 +1,6 @@
 # 可选 Android 宿主示例
 
-在 `bindings/android` 目录下运行 `gradlew.bat -Pdmg.sample=true :sample:assembleDebug` 可构建示例 Debug APK。默认配置不包含 `:sample` 模块；核心 AAR 仍以 `compileOnly` 引用 Kotlin，本示例作为宿主应用显式引入了已批准的 `kotlin-stdlib:2.4.21`。
+在 `bindings/android` 目录下运行 `gradlew.bat -Pdmg.sample=true :sample:assembleDebug` 可构建示例 Debug APK。默认配置不包含 `:sample` 模块；核心 AAR 仍以 `compileOnly` 引用 Kotlin，本示例作为宿主应用显式引入了版本目录指定的 `kotlin-stdlib:2.5.0`。
 
 ## 功能与设计边界
 

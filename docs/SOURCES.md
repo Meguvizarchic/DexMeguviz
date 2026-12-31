@@ -31,7 +31,7 @@
 | N1 | [Android JNI](https://developer.android.com/ndk/guides/jni-tips) | JNI线程/引用/批量与快速native约束 |
 | N2 | [Android页大小](https://developer.android.com/guide/practices/page-sizes) | 4KB/16KB包装与运行检查 |
 | N3 | [Android PGO](https://developer.android.com/ndk/guides/pgo) | 代表性profile与显式采集 |
-| P1 | [第一轮研究报告](https://chatgpt.com/space/page_2cec8d63ec24819197dd57f6ddb916df) | BIL耦合审计；私人页面可读性不作为实现前置 |
-| P2 | [第二轮研究报告](https://chatgpt.com/space/page_ef6385219ca0819190c4d429133b5ef8) | 可复用架构、DexSQL和AOSP深化；早期暂名已统一为DexMeguviz |
+| P1 | 项目内部参考资料（未公开） | 不作为可独立复核的公开证据 |
+| P2 | 项目内部参考资料（未公开） | 不作为可独立复核的公开证据 |
 
 若引用源码片段，保留对应许可证、版权与修改说明。文件格式规范、受控验证器和微基准不能自动证明所有 Android 设备或宿主版本均兼容。

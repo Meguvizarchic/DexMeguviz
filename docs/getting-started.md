@@ -19,9 +19,9 @@ cmake --build build-local --config Release --target dexmeguviz dexmeguviz_sql_se
 
 Android 构建入口位于 `bindings/android`，工具链与依赖版本以其中的 Gradle 配置和锁定文件为准：
 
-- 构建环境要求 Gradle `9.8.2`、AGP `9.4.1`、JDK `17`、NDK `30.0.16248370`、CMake `4.1.2`、`compileSdk 37.2` 与 Build Tools `37.0.0`。
+- 构建环境要求 Gradle `9.9.4`、AGP `9.5.3`、JDK `17`、NDK `30.0.16248370`、CMake `4.1.2`、`compileSdk 37.2` 与 Build Tools `37.0.0`。
 - 目标运行基线为 `minSdk 27`，输出 ABI 为 `arm64-v8a` 与 `armeabi-v7a`。
-- AAR 仅以 `compileOnly` 引用 `kotlin-stdlib:2.4.21`，不会嵌入该库或声明传递运行时依赖，宿主应用须自行提供已对齐的 Kotlin 标准库 `2.4.21`。
+- AAR 仅以 `compileOnly` 引用 `kotlin-stdlib:2.5.0`，不会嵌入该库或声明传递运行时依赖，宿主应用须自行提供已对齐的 Kotlin 标准库 `2.5.0`。
 
 在 `bindings/android` 目录下运行以下构建命令：
 

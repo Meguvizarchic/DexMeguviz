@@ -6,7 +6,7 @@
 
 使用同一份冻结源码构建桌面与 Android 产物。将源码、头文件、构建脚本、启用功能的配置、第三方源码及锁文件逐项记录相对路径与 SHA-256；记录构建前后摘要并拒绝将发生变化的输入当作同一次构建。独立记录生成夹具及其生成器，保留原始命令、退出状态和构建日志。快照、输出与日志使用新的隔离目录，不覆盖已有记录；不要把本地配置、密钥、设备信息或敏感路径直接用于公开产物。
 
-CMake 声明工程版本为 0.1.0，公共 C 头中的 `DMG_ABI_VERSION` 为 1；它们是当前源码声明，不代表正式兼容性承诺。桌面启用的可选功能以实际 CMake 选项和构建记录为准，SQL 默认关闭且仅支持桌面。第三方 miniz 3.1.2、可选 SQLite 3.54.1 的上游版本、归档与源码摘要及许可文件分别位于 `third_party/miniz/upstream-lock.json` 和 `third_party/sqlite/upstream-lock.json`，清单见 `THIRD_PARTY_NOTICES`。
+CMake 声明工程版本为 1.2.3，公共 C 头中的 `DMG_ABI_VERSION` 为 1；它们是当前源码声明，不代表正式兼容性承诺。桌面启用的可选功能以实际 CMake 选项和构建记录为准，SQL 默认关闭且仅支持桌面。第三方 miniz 3.1.2、libdeflate 1.26、可选 SQLite 3.54.1 的上游版本、归档与源码摘要及许可文件分别位于 `third_party/miniz/upstream-lock.json`、`third_party/libdeflate/upstream-lock.json` 和 `third_party/sqlite/upstream-lock.json`，清单见 `THIRD_PARTY_NOTICES`。
 
 Android 项目锁定 Gradle 9.9.4、Android Gradle Plugin 9.5.3、JDK 17、NDK 30.0.16248370、CMake 4.1.2、compile SDK 37.2、Build Tools 37.0.0；最低 API 27，目标 ABI 为 arm64-v8a 和 armeabi-v7a。wrapper 分发摘要位于 `bindings/android/gradle/wrapper/gradle-wrapper.properties`，Gradle 锁文件和本地 stdlib 摘要校验以源码为准。Kotlin 标准库 2.5.0 由宿主提供，库只作 compileOnly；构建时检查 release runtime classpath 和该编译依赖摘要。机器本地 SDK 配置和 Gradle 缓存不应替代源码记录或未经核实地进入分发包。
 

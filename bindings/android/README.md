@@ -12,9 +12,9 @@
 
 当前固定构建配置如下：
 
-- **构建工具链**：Gradle `9.8.2`、AGP `9.4.1`、JDK `17`、NDK `30.0.16248370`、CMake `4.1.2`、Build Tools `37.0.0`
+- **构建工具链**：Gradle `9.9.4`、AGP `9.5.3`、JDK `17`、NDK `30.0.16248370`、CMake `4.1.2`、Build Tools `37.0.0`
 - **Android 规格**：`compileSdk 37.2`、`minSdk 27`、输出 ABI `arm64-v8a` 与 `armeabi-v7a`
-- **Kotlin 标准库**：模块启用 Kotlin `2.4.21`，但仅以 `compileOnly` 引入标准库，不打包进 AAR 也不声明传递运行时依赖，须由宿主应用自行提供；`verifyNoExternalRuntime` 任务会校检 `releaseRuntimeClasspath` 为空
+- **Kotlin 标准库**：源码版本目录指定 Kotlin `2.5.0`，但仅以 `compileOnly` 引入标准库，不打包进 AAR 也不声明传递运行时依赖，须由宿主应用自行提供；`verifyNoExternalRuntime` 任务会校验 `releaseRuntimeClasspath` 为空
 - **原生链接**：核心静态链接已批准的 `miniz` 与 NDK `c++_static`，默认关闭 SQLite；最终生成单个 `libdexmeguviz.so`，通过版本脚本仅导出公开 `dmg_*` 与 JNI 入口
 
 在具备对应工具链与本地依赖缓存的环境中，可执行：
@@ -23,7 +23,7 @@
 gradlew :dexmeguviz-android:assembleRelease :dexmeguviz-android:verifyNoExternalRuntime --offline
 ```
 
-注意事项：若离线缓存中尚无指定的 Gradle 分发包，wrapper 仍可能尝试网络拉取；wrapper JAR 与 distribution 的 SHA-256 固定为 Gradle `9.8.2` 官方发布值，`local.properties` 仅作本机配置，不纳入版本库。
+注意事项：若离线缓存中尚无指定的 Gradle 分发包，wrapper 仍可能尝试网络拉取；Gradle `9.9.4` 分发包的 SHA-256 见 `gradle/wrapper/gradle-wrapper.properties`，wrapper JAR 需单独核验，`local.properties` 仅作本机配置，不纳入版本库。
 
 ## 显式 APK 来源与预算控制
 
