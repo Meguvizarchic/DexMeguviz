@@ -1408,7 +1408,7 @@
     }
   ],
   "instruction_cases": "tests/native/decoder_tests.cpp; independently pinned opcode widths in generated/instructions/opcode_widths.json",
-  "real_APKs": "docs/evidence/local-corpus-inventory.json; binaries are not included or uploaded",
+  "real_APKs": "Private corpus and APK binaries are not distributed.",
   "remaining_coverage": [
     "Full QueryIR Q04/Q07/Q08/Q10/Q11/Q12 and project profiles",
     "SQL S01-S11",
@@ -1416,5 +1416,5 @@
     "Android ClassLoader, 4KiB/16KiB and runtime verification",
     "device/foreground A/B/C baselines"
   ],
-  "task_state_authority": "backlog.json"
+  "task_state_authority": "No public task tracker; see docs/support-matrix.md for supported features."
 }
