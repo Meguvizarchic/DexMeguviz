@@ -17,8 +17,8 @@ https://source.android.com/docs/core/runtime/dex-format
 No AOSP implementation source was copied.
 SHA-256 is an original scalar algorithm implementation, verified with fixed vectors and hashlib.
 
-The original supplied engineering material is preserved under references/engineering-pack;
-its third-party links are references, not vendored code.
+The original engineering material is not distributed in this public copy.
+Its third-party links are references, not vendored code.
 DexMeguviz is licensed under the AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict) (SPDX: LicenseRef-AGPLNC-3.0-Strict, see LICENSE); see LICENSE and NOTICE.
 Original binary fixtures and local evidence are not distributed in this public copy;
 their distribution terms remain with the owner.

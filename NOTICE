@@ -15,7 +15,10 @@ Third-party components
    and upstream-lock.json. Optional, disabled by default, desktop-only.
    Upstream sources are included unmodified.
 
-3. Android Open Source Project DEX format specification -- referenced as a
+3. libdeflate 1.26 -- MIT. See third_party/libdeflate/COPYING and
+   third_party/libdeflate/upstream-lock.json. Decompression-only subset.
+
+4. Android Open Source Project DEX format specification -- referenced as a
    published format specification only; no AOSP implementation source was copied.
 
 Scope
